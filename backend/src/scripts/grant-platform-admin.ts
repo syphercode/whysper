@@ -1,10 +1,12 @@
-// Grant the cross-tenant 'platform.admin' permission to a user by appending
-// it to the admin role of one of their workspaces.
+// Grant the cross-tenant 'platform.admin' permission to a specific user by
+// assigning them the workspace's 'platform_admin' role. Affects only the
+// named user — not every workspace admin.
 //
 // Usage (inside the backend container):
 //   npm run grant-platform-admin -- --email=alice@example.com [--workspace=<slug>]
 //
-// If --workspace is omitted, uses the user's "home" workspace.
+// If --workspace is omitted, uses the user's "home" workspace. The user must
+// already be a member of that workspace.
 import { pool, query } from '../db/index.js';
 import { logger } from '../lib/logger.js';
 
@@ -23,11 +25,15 @@ async function main() {
   }
 
   const userRow = await query<{ id: string; workspace_id: string }>(
-    'SELECT id, workspace_id FROM users WHERE email = $1 ORDER BY created_at ASC LIMIT 1',
+    'SELECT id, workspace_id FROM users WHERE email = $1 ORDER BY created_at ASC LIMIT 2',
     [email]
   );
   if (userRow.rowCount === 0) {
     console.error(`no user found with email ${email}`);
+    process.exit(3);
+  }
+  if (userRow.rowCount! > 1) {
+    console.error(`email ${email} matches multiple user records; pass --workspace to disambiguate or use the user id directly`);
     process.exit(3);
   }
   const user = userRow.rows[0];
@@ -56,29 +62,32 @@ async function main() {
     process.exit(3);
   }
 
-  // Append 'platform.admin' to the workspace's 'admin' role and grant the role
-  // to the user if they don't already have it.
-  const role = await query<{ id: string }>(
-    `UPDATE roles
-       SET permissions = (
-         CASE WHEN permissions ? 'platform.admin' THEN permissions
-              ELSE permissions || '["platform.admin"]'::jsonb END
-       )
-     WHERE workspace_id = $1 AND name = 'admin'
-     RETURNING id`,
+  // Look up — or self-heal — the platform_admin role for this workspace.
+  let role = await query<{ id: string }>(
+    `SELECT id FROM roles WHERE workspace_id = $1 AND name = 'platform_admin'`,
     [workspaceId]
   );
   if (role.rowCount === 0) {
-    console.error(`no 'admin' role in workspace ${workspace_slug ?? workspaceId}`);
-    process.exit(3);
+    const ins = await query<{ id: string }>(
+      `INSERT INTO roles (workspace_id, name, description, system, permissions)
+         VALUES ($1, 'platform_admin', 'Can create new companies (cross-tenant)', TRUE, '["platform.admin"]'::jsonb)
+       RETURNING id`,
+      [workspaceId]
+    );
+    role = ins;
   }
-  await query(
-    `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+
+  const grant = await query(
+    `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING
+     RETURNING user_id`,
     [user.id, role.rows[0].id]
   );
 
-  logger.info({ user_id: user.id, workspace_id: workspaceId, email },
-              'platform.admin granted');
+  logger.info({
+    user_id: user.id, workspace_id: workspaceId, email,
+    newly_granted: grant.rowCount! > 0
+  }, 'platform_admin role granted');
   await pool.end();
 }
 

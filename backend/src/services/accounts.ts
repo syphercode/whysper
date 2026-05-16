@@ -314,11 +314,15 @@ export async function adminAddUserToWorkspace(
   let userId = params.user_id;
   let email = params.email;
   if (!userId && email) {
-    // Global email lookup — any user with this email in any workspace.
+    // Global email lookup. Today the users table allows the same email
+    // in different workspaces (UNIQUE per workspace, not globally), so we
+    // must refuse to guess which record the admin meant. They can pass
+    // user_id explicitly to disambiguate.
     const r = await query<{ id: string; email: string }>(
-      'SELECT id, email FROM users WHERE email = $1 ORDER BY created_at ASC LIMIT 1',
+      'SELECT id, email FROM users WHERE email = $1 LIMIT 2',
       [email]);
     if (r.rowCount === 0) return { ok: false, reason: 'user_not_found' };
+    if (r.rowCount! > 1) return { ok: false, reason: 'email_ambiguous' };
     userId = r.rows[0].id;
     email = r.rows[0].email;
   }
@@ -379,6 +383,61 @@ export async function adminRemoveUserFromWorkspace(
   await audit({ workspace_id: ctx.workspace.id, action: 'user.membership.remove',
     outcome: 'success', actor_id: ctx.user.id, actor_email: ctx.user.email,
     target_type: 'user', target_id: user_id, ip, details: { email: u.rows[0].email } });
+  return { ok: true };
+}
+
+/**
+ * Self-service: leave a workspace you belong to.
+ *
+ * Refused when:
+ *  - the workspace is your "home" (would orphan your identity — only an
+ *    admin of your home workspace can deactivate you globally), or
+ *  - you're the only user with the 'admin' role in this workspace (would
+ *    leave the company unowned). Promote someone else first.
+ */
+export async function leaveWorkspace(
+  ctx: AuthContext, workspace_id: string, ip: string | null
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (workspace_id === ctx.user.workspace_id) {
+    return { ok: false, reason: 'cannot_leave_home_workspace' };
+  }
+  const mem = await query(
+    'SELECT 1 FROM user_workspaces WHERE user_id = $1 AND workspace_id = $2',
+    [ctx.user.id, workspace_id]);
+  if (mem.rowCount === 0) return { ok: false, reason: 'not_a_member' };
+
+  // Sole-admin check: count *other* admin-role holders in this workspace.
+  const others = await query<{ n: number }>(
+    `SELECT COUNT(DISTINCT ur.user_id)::int AS n
+       FROM user_roles ur
+       JOIN roles r ON r.id = ur.role_id
+       WHERE r.workspace_id = $1 AND r.name = 'admin' AND ur.user_id <> $2`,
+    [workspace_id, ctx.user.id]);
+  if ((others.rows[0]?.n ?? 0) === 0) {
+    // Was the caller themselves an admin? If they were the only one, block.
+    const self = await query(
+      `SELECT 1 FROM user_roles ur
+         JOIN roles r ON r.id = ur.role_id
+         WHERE ur.user_id = $1 AND r.workspace_id = $2 AND r.name = 'admin'`,
+      [ctx.user.id, workspace_id]);
+    if (self.rowCount! > 0) return { ok: false, reason: 'sole_admin' };
+  }
+
+  await tx(async (client) => {
+    await client.query(
+      `DELETE FROM user_workspaces WHERE user_id = $1 AND workspace_id = $2`,
+      [ctx.user.id, workspace_id]);
+    await client.query(
+      `DELETE FROM user_roles ur
+         USING roles r
+         WHERE ur.role_id = r.id
+           AND ur.user_id = $1 AND r.workspace_id = $2`,
+      [ctx.user.id, workspace_id]);
+  });
+
+  await audit({ workspace_id, action: 'user.membership.leave',
+    outcome: 'success', actor_id: ctx.user.id, actor_email: ctx.user.email,
+    target_type: 'user', target_id: ctx.user.id, ip });
   return { ok: true };
 }
 

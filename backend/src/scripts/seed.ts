@@ -25,12 +25,20 @@ async function seed() {
       logger.info({ workspace_id }, 'workspace exists');
     }
 
-    // Built-in roles
+    // Built-in roles. The admin role excludes platform.admin — that's a
+    // separate cross-tenant role granted explicitly (see 013_platform_admin_role.sql
+    // and `npm run grant-platform-admin`).
+    const adminPerms = Object.values(PERMS).filter(p => p !== PERMS.PLATFORM_ADMIN);
     const builtins = [
       {
         name: 'admin',
-        permissions: Object.values(PERMS),
+        permissions: adminPerms,
         description: 'Full workspace administration'
+      },
+      {
+        name: 'platform_admin',
+        permissions: [PERMS.PLATFORM_ADMIN],
+        description: 'Can create new companies (cross-tenant)'
       },
       {
         name: 'compliance',

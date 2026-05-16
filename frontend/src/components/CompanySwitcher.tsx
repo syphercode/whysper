@@ -2,15 +2,21 @@ import { useState, useEffect, useRef } from 'react';
 import { useStore, Workspace } from '../lib/store';
 import { switchWorkspace } from '../lib/workspace';
 import { api } from '../lib/api';
-import { Building2, Check, ChevronDown, Plus, Loader2 } from 'lucide-react';
+import { Building2, Check, ChevronDown, Plus, Loader2, LogOut } from 'lucide-react';
 
 export function CompanySwitcher() {
   const workspace = useStore(s => s.workspace);
   const workspaces = useStore(s => s.workspaces);
+  const user = useStore(s => s.user);
   const canCreate = useStore(s => s.permissions.has('platform.admin'));
   const [open, setOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+
+  // The user's "home" workspace is workspace they were originally rooted in.
+  // Leaving it is disallowed by the backend, so suppress the action.
+  const isHome = !!user && !!workspace && user.workspace_id === workspace.id;
 
   useEffect(() => {
     if (!open) return;
@@ -105,11 +111,88 @@ export function CompanySwitcher() {
               <span>New company</span>
             </button>
           )}
+          {!isHome && (
+            <button
+              type="button"
+              onClick={() => { setOpen(false); setLeaveOpen(true); }}
+              className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-sj-muted hover:text-red-300 hover:bg-red-900/20 border-t border-sj-border"
+            >
+              <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-sj-panel2 shrink-0">
+                <LogOut size={13} />
+              </span>
+              <span>Leave {workspace.display_name}</span>
+            </button>
+          )}
         </div>
       )}
       {createOpen && (
         <CreateCompanyModal onClose={() => setCreateOpen(false)} />
       )}
+      {leaveOpen && (
+        <LeaveCompanyModal
+          workspace={workspace}
+          fallbackWorkspaceId={others[0]?.id}
+          onClose={() => setLeaveOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function LeaveCompanyModal({ workspace, fallbackWorkspaceId, onClose }: {
+  workspace: Workspace;
+  fallbackWorkspaceId?: string;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function confirmLeave() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/me/workspaces/${workspace.id}/leave`, { method: 'POST' });
+      if (fallbackWorkspaceId) {
+        switchWorkspace(fallbackWorkspaceId);
+      } else {
+        // No other workspace to fall back to — sign out so they hit the
+        // login screen and re-enter through their home workspace.
+        const { setToken, setActiveWorkspaceId } = await import('../lib/api');
+        setToken(null);
+        setActiveWorkspaceId(null);
+        window.location.assign('/login');
+      }
+    } catch (e: any) {
+      const err = e.payload?.error;
+      if (err === 'sole_admin') setError('You are the only admin. Promote someone else first.');
+      else if (err === 'cannot_leave_home_workspace') setError('You can\'t leave your home company. An admin can deactivate your account.');
+      else if (err === 'not_a_member') setError('You\'re not a member of this company.');
+      else setError(err || 'Could not leave');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={onClose}>
+      <div onClick={e => e.stopPropagation()}
+        className="w-full max-w-sm bg-sj-panel border border-sj-border rounded-lg shadow-xl p-4 space-y-3">
+        <div className="text-sm font-semibold text-sj-text">Leave {workspace.display_name}?</div>
+        <div className="text-xs text-sj-muted">
+          You'll lose access to channels, messages, and files in this company.
+          An admin will need to re-add you to rejoin.
+        </div>
+        {error && <div className="text-xs text-red-400">{error}</div>}
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={onClose} disabled={busy}
+            className="px-3 py-1.5 text-xs text-sj-muted hover:text-sj-text border border-sj-border rounded">
+            Cancel
+          </button>
+          <button type="button" onClick={confirmLeave} disabled={busy}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-red-600 hover:bg-red-700 text-white rounded disabled:opacity-50">
+            {busy ? <><Loader2 size={12} className="animate-spin" /> Leaving…</> : 'Leave company'}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

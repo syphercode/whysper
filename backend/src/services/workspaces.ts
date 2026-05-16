@@ -56,15 +56,19 @@ export async function createWorkspace(
       workspace = ins.rows[0];
     }
 
-    // Built-in roles — same shape as the initial seed.
+    // Built-in roles — same shape as the initial seed. The admin role
+    // excludes platform.admin; that's a separate cross-tenant role.
+    const adminPerms = Object.values(PERMS).filter(p => p !== PERMS.PLATFORM_ADMIN);
     const builtins = [
-      { name: 'admin',      description: 'Full workspace administration',
-        permissions: Object.values(PERMS) },
-      { name: 'compliance', description: 'Compliance officer — audit, legal hold, eDiscovery',
+      { name: 'admin',          description: 'Full workspace administration',
+        permissions: adminPerms },
+      { name: 'platform_admin', description: 'Can create new companies (cross-tenant)',
+        permissions: [PERMS.PLATFORM_ADMIN] },
+      { name: 'compliance',     description: 'Compliance officer — audit, legal hold, eDiscovery',
         permissions: [PERMS.AUDIT_VIEW, PERMS.EDISCOVERY_RUN, PERMS.LEGAL_HOLD_MANAGE, PERMS.RETENTION_MANAGE, PERMS.CLASSIFICATION_SET] },
-      { name: 'member',     description: 'Standard member',
+      { name: 'member',         description: 'Standard member',
         permissions: [PERMS.CHANNEL_CREATE_PUBLIC, PERMS.CHANNEL_CREATE_PRIVATE, PERMS.WEBHOOK_CREATE] },
-      { name: 'guest',      description: 'External guest — read/write in invited channels only',
+      { name: 'guest',          description: 'External guest — read/write in invited channels only',
         permissions: [] }
     ];
     const roleIds: Record<string, string> = {};

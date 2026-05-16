@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { login, logout, listUserWorkspaces } from '../services/auth.js';
+import { leaveWorkspace } from '../services/accounts.js';
 import {
   changeOwnPassword,
   startTotpEnrollment,
@@ -88,6 +89,14 @@ export async function authRoutes(app: FastifyInstance) {
     workspaces: await listUserWorkspaces(req.auth!.user.id),
     active_workspace_id: req.auth!.workspace.id
   }));
+
+  // Leave a workspace you belong to (self-service exit). Refuses on home
+  // workspace or when you're the only admin.
+  app.post('/api/me/workspaces/:id/leave', { preHandler: authPlugin }, async (req, reply) => {
+    const r = await leaveWorkspace(req.auth!, (req.params as any).id, req.ip ?? null);
+    if (!r.ok) return reply.code(400).send({ error: r.reason });
+    return { ok: true };
+  });
 
   // Workspace user directory — needed by the client to render author names
   // alongside messages. Returns minimal fields; full profile data goes through

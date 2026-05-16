@@ -1177,7 +1177,16 @@ function AddExistingUserSection({ onAdded }: { onAdded: () => void }) {
       setMsg(`Added ${email} to this company.`);
       setEmail('');
       onAdded();
-    } catch (e: any) { setMsg(e.payload?.error || e.message); }
+    } catch (e: any) {
+      const err = e.payload?.error;
+      if (err === 'email_ambiguous') {
+        setMsg('Multiple users share that email — ask them for their user id and retry.');
+      } else if (err === 'user_not_found') {
+        setMsg('No user with that email exists. Use "Create user with password" instead.');
+      } else {
+        setMsg(err || e.message);
+      }
+    }
     finally { setBusy(false); }
   }
   return (

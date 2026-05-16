@@ -1,0 +1,261 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --sj-ring: 0 0 0 2px rgba(227, 31, 38, 0.45);
+}
+
+html, body, #root {
+  height: 100%;
+  background: #0c0c0e;
+  font-feature-settings: "cv11", "ss01", "ss03";
+}
+
+body {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Custom scrollbar */
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #2b2b33; border-radius: 5px; }
+*::-webkit-scrollbar-thumb:hover { background: #44444e; }
+
+/* Focus ring — consistent across buttons/inputs */
+:focus-visible {
+  outline: none;
+  box-shadow: var(--sj-ring);
+  border-radius: 4px;
+}
+
+/* Message body rendered markdown */
+.msg-body p { margin: 0.2em 0; }
+.msg-body p:first-child { margin-top: 0; }
+.msg-body p:last-child { margin-bottom: 0; }
+.msg-body code {
+  background: #26262d;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.88em;
+  color: #f1c27d;
+}
+.msg-body pre {
+  background: #15151a;
+  border: 1px solid #2b2b33;
+  border-radius: 6px;
+  padding: 0.6em 0.8em;
+  overflow-x: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.85em;
+  margin: 0.4em 0;
+}
+.msg-body pre code { background: transparent; padding: 0; }
+.msg-body blockquote {
+  border-left: 3px solid #E31F26;
+  padding-left: 0.8em;
+  color: #b8b8bc;
+  margin: 0.3em 0;
+}
+.msg-body a { color: #ff5a60; text-decoration: underline; text-underline-offset: 2px; }
+.msg-body ul, .msg-body ol { padding-left: 1.4em; margin: 0.3em 0; }
+
+/* Tiny glow used on active channel */
+.active-channel {
+  box-shadow: inset 2px 0 0 #E31F26;
+  background: #1c1c22;
+}
+
+/* Reusable section heading style — replaces ad-hoc text-[10px] uppercase tracking-wider */
+.section-heading {
+  font-size: 11px;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #a0a0a8;
+}
+
+/* Skeleton shimmer */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, #1c1c22 0%, #26262d 40%, #1c1c22 80%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+  border-radius: 4px;
+}
+
+/* ----------------------------------------------------------------------
+   Secure mode (E2EE) — flips the crimson accent to cyan and tints surfaces.
+   Applied to <html> when the active channel is end-to-end encrypted.
+   ---------------------------------------------------------------------- */
+:root.secure-mode {
+  --sj-ring: 0 0 0 2px rgba(34, 211, 238, 0.5);
+}
+html.secure-mode,
+html.secure-mode body { background-color: #08161b; }
+html.secure-mode .bg-sj-ink { background-color: #08161b; }
+html.secure-mode .bg-sj-panel { background-color: #0c1f25; }
+html.secure-mode .bg-sj-panel2 { background-color: #102832; }
+html.secure-mode .bg-sj-panel3 { background-color: #163643; }
+html.secure-mode .border-sj-border { border-color: #1d4252; }
+html.secure-mode .border-sj-border_l { border-color: #275b70; }
+html.secure-mode .active-channel {
+  box-shadow: inset 2px 0 0 #22d3ee;
+  background: #103340;
+}
+
+/* Accent overrides — replace crimson with cyan for any class our components use. */
+html.secure-mode .bg-sj-crimson           { background-color: #0891b2 !important; }
+html.secure-mode .bg-sj-crimson_d         { background-color: #0e7490 !important; }
+html.secure-mode .hover\:bg-sj-crimson:hover           { background-color: #0e7490 !important; }
+html.secure-mode .hover\:bg-sj-crimson_d:hover         { background-color: #155e75 !important; }
+html.secure-mode .text-sj-crimson         { color: #67e8f9 !important; }
+html.secure-mode .border-sj-crimson       { border-color: #0891b2 !important; }
+html.secure-mode .focus\:border-sj-crimson:focus,
+html.secure-mode .focus-within\:border-sj-crimson:focus-within {
+  border-color: #22d3ee !important;
+}
+html.secure-mode .hover\:text-sj-crimson:hover         { color: #67e8f9 !important; }
+html.secure-mode .msg-body blockquote { border-left-color: #0891b2; }
+html.secure-mode .msg-body a { color: #67e8f9; }
+html.secure-mode .msg-body code { color: #a5f3fc; }
+html.secure-mode .mention,
+html.secure-mode [data-mention-username] {
+  color: #67e8f9;
+  background: rgba(34, 211, 238, 0.14);
+}
+
+/* Subtle "encrypted" texture — diagonal stripes behind the channel surface. */
+html.secure-mode main {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(34, 211, 238, 0.025) 0,
+    rgba(34, 211, 238, 0.025) 2px,
+    transparent 2px,
+    transparent 9px
+  );
+}
+
+/* Huddle reaction float */
+@keyframes floatUp {
+  0%   { opacity: 0; transform: translate(-50%, 0) scale(0.6); }
+  20%  { opacity: 1; transform: translate(-50%, -8px) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -80px) scale(1.1); }
+}
+.animate-floatUp { animation: floatUp 2.4s ease-out forwards; }
+
+/* Rich editor (TipTap) */
+.rich-editor .ProseMirror {
+  outline: none;
+  min-height: 22px;
+  max-height: 240px;
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.55;
+  color: #ecedf0;
+  word-break: break-word;
+}
+.rich-editor .ProseMirror p { margin: 0; padding: 0; }
+.rich-editor .ProseMirror p + p { margin-top: 0.25em; }
+.rich-editor .ProseMirror strong { font-weight: 700; }
+.rich-editor .ProseMirror em { font-style: italic; }
+.rich-editor .ProseMirror s { text-decoration: line-through; opacity: 0.85; }
+.rich-editor .ProseMirror code {
+  background: #26262d;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.88em;
+  color: #f1c27d;
+}
+.rich-editor .ProseMirror pre {
+  background: #15151a;
+  border: 1px solid #2b2b33;
+  border-radius: 6px;
+  padding: 0.6em 0.8em;
+  margin: 0.35em 0;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.85em;
+  overflow-x: auto;
+}
+.rich-editor .ProseMirror pre code { background: transparent; padding: 0; color: inherit; }
+.rich-editor .ProseMirror blockquote {
+  border-left: 3px solid #E31F26;
+  padding-left: 0.8em;
+  color: #b8b8bc;
+  margin: 0.25em 0;
+}
+.rich-editor .ProseMirror ul,
+.rich-editor .ProseMirror ol { padding-left: 1.3em; margin: 0.2em 0; }
+.rich-editor .ProseMirror li { margin: 0.05em 0; }
+.rich-editor .ProseMirror a { color: #ff5a60; text-decoration: underline; text-underline-offset: 2px; }
+
+/* Placeholder */
+.rich-editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: #6a6a74;
+  pointer-events: none;
+  height: 0;
+}
+
+/* Mention chip — both in composer and rendered messages */
+.rich-editor .ProseMirror .mention,
+.msg-body .mention,
+[data-mention-username] {
+  display: inline-block;
+  color: #ff5a60;
+  background: rgba(227, 31, 38, 0.12);
+  padding: 0 4px;
+  border-radius: 4px;
+  font-weight: 500;
+  font-size: 0.95em;
+  white-space: nowrap;
+}
+
+/* Bubble menu spacing (TipTap's BubbleMenu renders a wrapper) */
+.tippy-box[data-theme="sc-mention"] {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+.tippy-box[data-theme="sc-mention"] .tippy-content {
+  padding: 0;
+}
+
+/* Tooltip — pure CSS, no JS dep */
+[data-tip] {
+  position: relative;
+}
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: #26262d;
+  color: #ecedf0;
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid #2b2b33;
+  box-shadow: 0 8px 24px -12px rgba(0,0,0,0.7);
+  z-index: 60;
+  pointer-events: none;
+  animation: fadeIn 80ms ease-out;
+}
+[data-tip-side="bottom"]:hover::after,
+[data-tip-side="bottom"]:focus-visible::after {
+  bottom: auto;
+  top: calc(100% + 6px);
+}

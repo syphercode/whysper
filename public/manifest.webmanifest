@@ -1,0 +1,13 @@
+{
+  "name": "SyberChat",
+  "short_name": "SyberChat",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0c0c0e",
+  "theme_color": "#0c0c0e",
+  "description": "SyberJet secure enterprise messaging.",
+  "icons": [
+    { "src": "/favicon.ico", "sizes": "any", "type": "image/x-icon" }
+  ]
+}

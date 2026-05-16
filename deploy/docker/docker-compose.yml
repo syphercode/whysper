@@ -1,0 +1,106 @@
+# SyberChat — single-host docker-compose
+# For your Phoenix box (Xeon E-2388G, 64GB) this runs everything on one machine.
+#
+# Setup:
+#   cp .env.example .env && edit .env (set strong values for POSTGRES_PASSWORD,
+#                                       JWT_SECRET, PASSWORD_PEPPER)
+#   docker compose up -d
+#   docker compose exec backend npm run migrate
+#   docker compose exec backend npm run seed
+#
+# Generate strong secrets with:
+#   openssl rand -base64 48      # JWT_SECRET
+#   openssl rand -base64 32      # PASSWORD_PEPPER
+#   openssl rand -base64 24      # POSTGRES_PASSWORD
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: syberchat-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: syberchat
+      POSTGRES_DB: syberchat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U syberchat"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # Postgres listens only on the docker network — not exposed to host
+
+  backend:
+    build:
+      context: ../../backend
+      dockerfile: ../deploy/docker/Dockerfile.backend
+    container_name: syberchat-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      HOST: 0.0.0.0
+      DATABASE_URL: postgres://syberchat:${POSTGRES_PASSWORD}@postgres:5432/syberchat
+      JWT_SECRET: ${JWT_SECRET}
+      PASSWORD_PEPPER: ${PASSWORD_PEPPER}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-claude-sonnet-4-6}
+      AI_CLASSIFICATION_CEILING: ${AI_CLASSIFICATION_CEILING:-CONFIDENTIAL}
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost}
+      STORAGE_LOCAL_PATH: /data/files
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@syberjet.com}
+    volumes:
+      - filedata:/data/files
+    ports:
+      - "127.0.0.1:3001:3001"   # nginx on host reverse-proxies
+
+  retention:
+    build:
+      context: ../../backend
+      dockerfile: ../deploy/docker/Dockerfile.backend
+    container_name: syberchat-retention
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["node", "dist/workers/retention.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://syberchat:${POSTGRES_PASSWORD}@postgres:5432/syberchat
+      JWT_SECRET: ${JWT_SECRET}
+      PASSWORD_PEPPER: ${PASSWORD_PEPPER}
+
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: ../deploy/docker/Dockerfile.frontend
+    container_name: syberchat-frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"     # nginx on host reverse-proxies
+
+  # Optional: LiveKit for huddles. Uncomment and configure keys.
+  # livekit:
+  #   image: livekit/livekit-server:latest
+  #   container_name: syberchat-livekit
+  #   restart: unless-stopped
+  #   command: ["--config", "/etc/livekit.yaml"]
+  #   ports:
+  #     - "7880:7880"
+  #     - "7881:7881"
+  #     - "7882:7882/udp"
+  #   volumes:
+  #     - ./livekit.yaml:/etc/livekit.yaml:ro
+
+volumes:
+  pgdata:
+  filedata:

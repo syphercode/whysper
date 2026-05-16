@@ -1,0 +1,24 @@
+# /etc/systemd/system/syberchat-retention.service
+[Unit]
+Description=SyberChat retention worker
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=syberchat
+Group=syberchat
+WorkingDirectory=/opt/syberchat/backend
+EnvironmentFile=/etc/syberchat/backend.env
+ExecStart=/usr/bin/node dist/workers/retention.js
+Restart=on-failure
+RestartSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/syberchat
+
+[Install]
+WantedBy=multi-user.target

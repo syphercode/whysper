@@ -1,0 +1,33 @@
+# /etc/systemd/system/syberchat-backend.service
+# Place compiled app in /opt/syberchat/backend with `npm run build` already executed.
+[Unit]
+Description=SyberChat backend
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=syberchat
+Group=syberchat
+WorkingDirectory=/opt/syberchat/backend
+EnvironmentFile=/etc/syberchat/backend.env
+ExecStart=/usr/bin/node dist/index.js
+Restart=on-failure
+RestartSec=5
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/syberchat
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

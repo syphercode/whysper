@@ -1,13 +1,26 @@
-node_modules/
-dist/
-*.tsbuildinfo
+# Dependencies
+**/node_modules/
 
+# Build artifacts
+**/dist/
+**/*.tsbuildinfo
+
+# Environment files (only *.example is committed)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
 
+# Editor / OS
 .DS_Store
 *.log
 npm-debug.log*
 
+# Local agent state
 .claude/settings.local.json
+**/.claude/settings.local.json
+
+# Local data
+backend/data/
+backend/coverage/
+frontend/coverage/

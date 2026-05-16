@@ -1,22 +1,20 @@
-import Anthropic from '@anthropic-ai/sdk';
+// AI features (summarize, smart search, transform, draft).
+//
+// The provider is pluggable behind getAiClient() — swap to a self-hosted
+// Llama / vLLM endpoint by setting AI_PROVIDER=openai-compat + AI_BASE_URL.
+// When the provider is on-prem, the classification ceiling defaults to
+// SECRET (resolved in config/index.ts); cloud defaults to CONFIDENTIAL.
 import { query } from '../db/index.js';
 import { config } from '../config/index.js';
-import { logger } from '../lib/logger.js';
 import { AuthContext, Classification, CLASSIFICATION_ORDER } from '../types/index.js';
 import { canAccessChannel } from './channels.js';
 import { searchMessages } from './messages.js';
+import { getAiClient } from './ai-clients.js';
 
-const client = config.ANTHROPIC_API_KEY
-  ? new Anthropic({ apiKey: config.ANTHROPIC_API_KEY })
-  : null;
+const CEILING_LEVEL =
+  (CLASSIFICATION_ORDER as any)[config.AI_CLASSIFICATION_CEILING!] ??
+  CLASSIFICATION_ORDER.CONFIDENTIAL;
 
-const CEILING_LEVEL = (CLASSIFICATION_ORDER as any)[config.AI_CLASSIFICATION_CEILING] ?? CLASSIFICATION_ORDER.CONFIDENTIAL;
-
-/**
- * Reject if any message context exceeds the AI ceiling — never send ITAR/SECRET
- * to a cloud-hosted model. For sovereign deployments swap the client below for
- * a self-hosted Llama / vLLM endpoint with the same interface.
- */
 function classificationAllowed(c: Classification | null | undefined): boolean {
   if (!c) return true;
   return (CLASSIFICATION_ORDER as any)[c] <= CEILING_LEVEL;
@@ -28,13 +26,13 @@ interface SummarizeInput {
 }
 
 export async function summarizeChannel(ctx: AuthContext, input: SummarizeInput): Promise<string> {
-  if (!client) return 'AI is not configured.';
+  const ai = getAiClient();
+  if (!ai) return 'AI is not configured.';
   if (!config.AI_ENABLED) return 'AI is disabled in this workspace.';
   if (!await canAccessChannel(ctx.user.id, input.channel_id)) {
     throw Object.assign(new Error('forbidden'), { statusCode: 403 });
   }
 
-  // Pull channel + messages
   const chRes = await query<{ display_name: string; classification: Classification; e2ee_enabled: boolean }>(
     'SELECT display_name, classification, e2ee_enabled FROM channels WHERE id = $1', [input.channel_id]
   );
@@ -64,43 +62,36 @@ export async function summarizeChannel(ctx: AuthContext, input: SummarizeInput):
     .map(r => `[${r.created_at}] ${r.display_name}: ${r.body}`)
     .join('\n');
 
-  const resp = await client.messages.create({
-    model: config.AI_MODEL,
+  const resp = await ai.complete({
     max_tokens: 1024,
     system: `You are Whysper's assistant. Summarize this conversation in #${channel.display_name}. Highlight decisions made, open questions, and action items. Be concise — under 300 words. Use Markdown headings.`,
     messages: [{ role: 'user', content: transcript }]
   });
 
-  const text = resp.content
-    .filter((b: any) => b.type === 'text')
-    .map((b: any) => b.text)
-    .join('\n');
-
   await query(
     `INSERT INTO ai_interactions (user_id, workspace_id, feature, prompt, response, context_refs, classification_max, tokens_in, tokens_out, model)
      VALUES ($1,$2,'summarize',$3,$4,$5,$6,$7,$8,$9)`,
     [
-      ctx.user.id, ctx.workspace.id, `summarize channel=${input.channel_id} hours=${hours}`, text,
+      ctx.user.id, ctx.workspace.id, `summarize channel=${input.channel_id} hours=${hours}`, resp.text,
       JSON.stringify(msgRes.rows.map(r => r.created_at).slice(0, 10)),
       channel.classification,
-      resp.usage?.input_tokens ?? null,
-      resp.usage?.output_tokens ?? null,
-      config.AI_MODEL
+      resp.input_tokens,
+      resp.output_tokens,
+      ai.model
     ]
   );
 
-  return text;
+  return resp.text;
 }
 
 export async function smartSearch(ctx: AuthContext, q: string): Promise<{ answer: string; sources: any[] }> {
-  if (!client || !config.AI_ENABLED) {
+  const ai = getAiClient();
+  if (!ai || !config.AI_ENABLED) {
     return { answer: 'AI search is not available.', sources: [] };
   }
-  // Pull permissioned message matches, then ask the model to synthesize
   const matches = await searchMessages(ctx, { q, limit: 20 });
   if (matches.length === 0) return { answer: 'No matching messages found.', sources: [] };
 
-  // Filter by classification ceiling
   const filtered = matches.filter(m => classificationAllowed(m.classification ?? null));
   if (filtered.length === 0) {
     return { answer: 'Matches exist but are above the AI classification ceiling.', sources: [] };
@@ -111,26 +102,24 @@ export async function smartSearch(ctx: AuthContext, q: string): Promise<{ answer
     .map((m, i) => `[${i + 1}] ${m.created_at} — ${m.body.slice(0, 500)}`)
     .join('\n\n');
 
-  const resp = await client.messages.create({
-    model: config.AI_MODEL,
+  const resp = await ai.complete({
     max_tokens: 800,
     system: 'Answer the user\'s question using only the numbered message snippets. Cite sources as [1], [2]. If insufficient information, say so.',
     messages: [
       { role: 'user', content: `Question: ${q}\n\nMessages:\n${ctxBlock}` }
     ]
   });
-  const answer = resp.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n');
 
   await query(
     `INSERT INTO ai_interactions (user_id, workspace_id, feature, prompt, response, context_refs, tokens_in, tokens_out, model)
      VALUES ($1,$2,'smart_search',$3,$4,$5,$6,$7,$8)`,
-    [ctx.user.id, ctx.workspace.id, q, answer,
+    [ctx.user.id, ctx.workspace.id, q, resp.text,
      JSON.stringify(filtered.slice(0, 15).map(m => m.id)),
-     resp.usage?.input_tokens ?? null, resp.usage?.output_tokens ?? null, config.AI_MODEL]
+     resp.input_tokens, resp.output_tokens, ai.model]
   );
 
   return {
-    answer,
+    answer: resp.text,
     sources: filtered.slice(0, 15).map((m, i) => ({ ref: i + 1, id: m.id, excerpt: m.body.slice(0, 200) }))
   };
 }
@@ -159,21 +148,17 @@ export async function transformText(
   text: string,
   language?: string
 ): Promise<string> {
-  if (!client || !config.AI_ENABLED) return text;
+  const ai = getAiClient();
+  if (!ai || !config.AI_ENABLED) return text;
   const system = kind === 'translate'
     ? `Translate the user's text into ${language || 'English'}. Preserve meaning, tone, and formatting (markdown is allowed). Return only the translated text.`
     : TRANSFORM_SYSTEM[kind];
-  const resp = await client.messages.create({
-    model: config.AI_MODEL,
+  const resp = await ai.complete({
     max_tokens: 1200,
     system,
     messages: [{ role: 'user', content: text }]
   });
-  const out = resp.content
-    .filter((b: any) => b.type === 'text')
-    .map((b: any) => b.text)
-    .join('\n')
-    .trim();
+  const out = resp.text.trim();
 
   await query(
     `INSERT INTO ai_interactions (user_id, workspace_id, feature, prompt, response, tokens_in, tokens_out, model)
@@ -182,7 +167,7 @@ export async function transformText(
       ctx.user.id, ctx.workspace.id,
       `transform:${kind}${language ? `:${language}` : ''}`,
       text, out,
-      resp.usage?.input_tokens ?? null, resp.usage?.output_tokens ?? null, config.AI_MODEL
+      resp.input_tokens, resp.output_tokens, ai.model
     ]
   );
 
@@ -190,21 +175,20 @@ export async function transformText(
 }
 
 export async function draftAssist(ctx: AuthContext, prompt: string, tone?: string): Promise<string> {
-  if (!client || !config.AI_ENABLED) return 'AI drafting is not available.';
-  const resp = await client.messages.create({
-    model: config.AI_MODEL,
+  const ai = getAiClient();
+  if (!ai || !config.AI_ENABLED) return 'AI drafting is not available.';
+  const resp = await ai.complete({
     max_tokens: 600,
     system: `Help the user draft a chat message. Tone: ${tone ?? 'professional, concise'}. Return only the drafted message, no preamble.`,
     messages: [{ role: 'user', content: prompt }]
   });
-  const text = resp.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n');
 
   await query(
     `INSERT INTO ai_interactions (user_id, workspace_id, feature, prompt, response, tokens_in, tokens_out, model)
      VALUES ($1,$2,'draft',$3,$4,$5,$6,$7)`,
-    [ctx.user.id, ctx.workspace.id, prompt, text,
-     resp.usage?.input_tokens ?? null, resp.usage?.output_tokens ?? null, config.AI_MODEL]
+    [ctx.user.id, ctx.workspace.id, prompt, resp.text,
+     resp.input_tokens, resp.output_tokens, ai.model]
   );
 
-  return text;
+  return resp.text;
 }

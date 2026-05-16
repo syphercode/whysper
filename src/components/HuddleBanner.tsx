@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../lib/store';
 import { api } from '../lib/api';
-import { Phone, Loader2, Settings2 } from 'lucide-react';
+import { Phone, Loader2, Settings2, X } from 'lucide-react';
 import { DeviceCheckModal } from './DeviceCheckModal';
 
 interface Props {
@@ -23,6 +23,8 @@ export function HuddleBanner({ channelId }: Props) {
   const setActiveHuddle = useStore(s => s.setActiveHuddle);
   const usersById = useStore(s => s.usersById);
   const toast = useStore(s => s.toast);
+  const dismissedHuddleIds = useStore(s => s.dismissedHuddleIds);
+  const dismissHuddle = useStore(s => s.dismissHuddle);
   const [joining, setJoining] = useState(false);
   const [deviceCheckOpen, setDeviceCheckOpen] = useState(false);
   const [, force] = useState(0);
@@ -37,6 +39,8 @@ export function HuddleBanner({ channelId }: Props) {
   if (!channelHuddle) return null;
   // If we're already in this huddle, don't show the banner.
   if (activeHuddle?.huddle_id === channelHuddle.huddle_id) return null;
+  // User dismissed this specific huddle locally (e.g. stale "in progress" state).
+  if (dismissedHuddleIds.has(channelHuddle.huddle_id)) return null;
 
   const starter = usersById[channelHuddle.started_by];
   const starterName = starter?.display_name ?? 'Someone';
@@ -82,6 +86,14 @@ export function HuddleBanner({ channelId }: Props) {
         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-sj-crimson hover:bg-sj-crimson_d text-white rounded-md disabled:opacity-50"
       >
         {joining ? <><Loader2 size={12} className="animate-spin" /> Joining…</> : 'Join'}
+      </button>
+      <button
+        onClick={() => dismissHuddle(channelHuddle.huddle_id)}
+        className="inline-flex items-center justify-center w-6 h-6 text-sj-muted hover:text-sj-text hover:bg-sj-panel2 rounded-md"
+        data-tip="Dismiss"
+        aria-label="Dismiss huddle banner"
+      >
+        <X size={14} />
       </button>
       {deviceCheckOpen && (
         <DeviceCheckModal

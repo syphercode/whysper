@@ -160,6 +160,8 @@ interface State {
   activeHuddle: { token: string; livekit_url: string; room: string; huddle_id: string } | null;
   /** Per-channel active huddle (someone else may be in it). */
   activeHuddlesByChannel: Record<string, { huddle_id: string; room: string; started_by: string; started_at: string }>;
+  /** Huddle IDs the user dismissed locally (banner hidden for this session). */
+  dismissedHuddleIds: Set<string>;
   editingMessageId: string | null;
   sidebarOpen: boolean;
   /** Pin index: channel_id -> Set of pinned message ids. */
@@ -212,6 +214,7 @@ interface State {
   setActiveThread: (m: Message | null) => void;
   setActiveHuddle: (h: State['activeHuddle']) => void;
   setChannelHuddle: (channel_id: string, info: State['activeHuddlesByChannel'][string] | null) => void;
+  dismissHuddle: (huddle_id: string) => void;
   updateChannelCounts: (channel_id: string, patch: Partial<Pick<Channel, 'unread_count' | 'mention_count'>>) => void;
   patchChannel: (channel_id: string, patch: Partial<Channel>) => void;
   setChannelNotifyPref: (channel_id: string, pref: 'all' | 'mentions' | 'none') => void;
@@ -246,6 +249,7 @@ export const useStore = create<State>((set) => ({
   activeThreadParent: null,
   activeHuddle: null,
   activeHuddlesByChannel: {},
+  dismissedHuddleIds: new Set<string>(),
   editingMessageId: null,
   sidebarOpen: false,
   pinnedByChannel: {},
@@ -281,6 +285,7 @@ export const useStore = create<State>((set) => ({
     activeThreadParent: null,
     activeHuddle: null,
     activeHuddlesByChannel: {},
+    dismissedHuddleIds: new Set<string>(),
     editingMessageId: null,
     sidebarOpen: false,
     pinnedByChannel: {},
@@ -443,6 +448,11 @@ export const useStore = create<State>((set) => ({
     if (info) next[channel_id] = info;
     else delete next[channel_id];
     return { activeHuddlesByChannel: next };
+  }),
+  dismissHuddle: (huddle_id) => set((s) => {
+    const next = new Set(s.dismissedHuddleIds);
+    next.add(huddle_id);
+    return { dismissedHuddleIds: next };
   }),
   updateChannelCounts: (channel_id, patch) => set((s) => ({
     channels: s.channels.map(c => c.id === channel_id ? { ...c, ...patch } : c)

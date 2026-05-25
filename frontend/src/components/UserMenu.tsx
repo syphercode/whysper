@@ -3,12 +3,13 @@ import { useStore, Presence } from '../lib/store';
 import { api, setToken } from '../lib/api';
 import { disconnectSocket } from '../lib/socket';
 import { useNavigate } from 'react-router-dom';
-import { Settings, LogOut, Smile, Trash2, Check, Bookmark, Camera } from 'lucide-react';
+import { Settings, LogOut, Smile, Trash2, Check, Bookmark, Camera, BellOff, Moon } from 'lucide-react';
 import { PresenceDot, PRESENCE_LABEL } from './ui/PresenceDot';
 import { Avatar } from './ui/Avatar';
 import { effectivePresence, effectiveStatus } from '../lib/userStatus';
 import { StatusEditor } from './StatusEditor';
 import { getToken } from '../lib/api';
+import { getLocalDndUntil, resolveSnoozePreset, saveDnd, dndLabel, type SnoozePreset } from '../lib/dnd';
 
 const PRESENCE_OPTIONS: { value: Presence; label: string; description: string }[] = [
   { value: 'online', label: 'Active',         description: 'Available' },
@@ -29,7 +30,16 @@ export function UserMenu() {
 
   const [open, setOpen] = useState(false);
   const [editorOpen, setEditorOpen] = useState(false);
+  const [dndTick, setDndTick] = useState(0);   // bump to re-render after DND changes
   const ref = useRef<HTMLDivElement>(null);
+
+  // Keep the DND chip honest: re-render once a minute so a 30m snooze label
+  // can count down, and clear visually the moment it expires.
+  useEffect(() => {
+    const t = setInterval(() => setDndTick(x => x + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  void dndTick;
 
   useEffect(() => {
     if (!open) return;
@@ -67,6 +77,17 @@ export function UserMenu() {
     } catch (e: any) {
       toast('error', e.payload?.error || 'Could not clear status');
     }
+  }
+
+  async function snoozeFor(preset: SnoozePreset) {
+    const until = resolveSnoozePreset(preset);
+    setOpen(false);
+    try { await saveDnd(until); toast('info', `Notifications snoozed for ${dndLabel()}`); setDndTick(x => x + 1); }
+    catch { toast('error', 'Could not save snooze'); }
+  }
+  async function clearSnooze() {
+    try { await saveDnd(null); toast('info', 'Snooze cleared'); setDndTick(x => x + 1); }
+    catch { toast('error', 'Could not clear snooze'); }
   }
 
   async function doLogout() {
@@ -129,11 +150,16 @@ export function UserMenu() {
           </span>
         </div>
         <div className="hidden md:flex flex-col leading-tight text-xs text-left min-w-0">
-          <span className="text-sj-text truncate max-w-[120px]">{me.display_name}</span>
+          <span className="text-sj-text truncate max-w-[120px] flex items-center gap-1">
+            <span className="truncate">{me.display_name}</span>
+            {getLocalDndUntil() && <BellOff size={10} className="text-sj-warn shrink-0" aria-label="Snoozed" />}
+          </span>
           <span className="text-sj-dim text-[10px] truncate max-w-[120px]">
-            {myStatus.emoji || myStatus.text
-              ? `${myStatus.emoji ?? ''} ${myStatus.text ?? ''}`.trim()
-              : PRESENCE_LABEL[myPresence]}
+            {getLocalDndUntil()
+              ? `Snoozed · ${dndLabel()}`
+              : myStatus.emoji || myStatus.text
+                ? `${myStatus.emoji ?? ''} ${myStatus.text ?? ''}`.trim()
+                : PRESENCE_LABEL[myPresence]}
           </span>
         </div>
       </button>
@@ -181,6 +207,39 @@ export function UserMenu() {
                 </span>
               )}
             </button>
+          </div>
+
+          {/* Snooze / Do Not Disturb — combats notification overload */}
+          <div className="p-1 border-b border-sj-border">
+            <div className="px-2 py-1 flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-sj-dim">
+              <Moon size={11} /> Snooze notifications
+            </div>
+            {getLocalDndUntil() ? (
+              <div className="px-2 py-1 flex items-center gap-2">
+                <BellOff size={12} className="text-sj-warn" />
+                <span className="flex-1 text-xs text-sj-text">On for {dndLabel()}</span>
+                <button
+                  type="button"
+                  onClick={clearSnooze}
+                  className="text-[11px] px-2 py-0.5 rounded border border-sj-border text-sj-muted hover:text-sj-text hover:bg-sj-panel2"
+                >
+                  Turn off
+                </button>
+              </div>
+            ) : (
+              <div className="px-2 py-1 grid grid-cols-2 gap-1">
+                {([['30m','30 min'],['1h','1 hour'],['4h','4 hours'],['today','Until end of day'],['tomorrow','Until tomorrow 8 am']] as [SnoozePreset,string][]).map(([k,label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => snoozeFor(k)}
+                    className="text-[11px] px-2 py-1 rounded text-left text-sj-muted hover:bg-sj-panel2 hover:text-sj-text"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Presence options */}

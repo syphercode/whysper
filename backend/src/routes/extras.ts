@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authPlugin } from '../middleware/auth.js';
-import { summarizeChannel, smartSearch, draftAssist, transformText } from '../services/ai.js';
+import { summarizeChannel, smartSearch, draftAssist, transformText, catchMeUp, extractActionItems } from '../services/ai.js';
 import { startOrJoinHuddle, endHuddleForChannel, getActiveHuddleForChannel } from '../services/huddles.js';
 import { broadcastChannel } from '../sockets/index.js';
 import { createIncomingWebhook, postViaIncomingWebhook, executeSlashCommand } from '../services/integrations.js';
@@ -29,6 +29,25 @@ import { PERMS } from '../types/index.js';
 export async function aiRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authPlugin);
 
+  // Transparency endpoint. Tells the UI exactly what the AI assistant can
+  // and can't access, so a privacy chip in the channel header can be
+  // accurate instead of generic. Addresses the cross-vendor "AI/privacy
+  // concerns around message scanning" complaint.
+  app.get('/api/ai/status', async () => {
+    const { config } = await import('../config/index.js');
+    const { getAiClient } = await import('../services/ai-clients.js');
+    const ai = getAiClient();
+    return {
+      enabled: !!ai && config.AI_ENABLED,
+      provider: config.AI_PROVIDER ?? null,
+      ceiling: config.AI_CLASSIFICATION_CEILING ?? null,
+      // E2EE channels are excluded regardless of ceiling.
+      excludes_e2ee: true,
+      // What user actions are gated to user-initiated calls (no passive scan).
+      user_initiated_only: true
+    };
+  });
+
   app.post('/api/ai/summarize', async (req, reply) => {
     const Body = z.object({ channel_id: z.string().uuid(), hours: z.number().int().positive().max(168).optional() });
     const parsed = Body.safeParse(req.body);
@@ -50,6 +69,32 @@ export async function aiRoutes(app: FastifyInstance) {
     const { prompt, tone } = req.body as any;
     if (!prompt) return reply.code(400).send({ error: 'prompt_required' });
     return { draft: await draftAssist(req.auth!, prompt, tone) };
+  });
+
+  app.post('/api/ai/catch-me-up', async (req, reply) => {
+    const Body = z.object({ channel_id: z.string().uuid() });
+    const parsed = Body.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input' });
+    try {
+      return await catchMeUp(req.auth!, parsed.data.channel_id);
+    } catch (e: any) {
+      return reply.code(e.statusCode ?? 500).send({ error: e.message });
+    }
+  });
+
+  app.post('/api/ai/action-items', async (req, reply) => {
+    const Body = z.object({
+      channel_id: z.string().uuid(),
+      hours: z.number().int().positive().max(168).optional(),
+      thread_root_id: z.string().uuid().optional()
+    });
+    const parsed = Body.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input' });
+    try {
+      return await extractActionItems(req.auth!, parsed.data);
+    } catch (e: any) {
+      return reply.code(e.statusCode ?? 500).send({ error: e.message });
+    }
   });
 
   app.post('/api/ai/transform', async (req, reply) => {
@@ -122,26 +167,39 @@ export async function huddleRoutes(app: FastifyInstance) {
 }
 
 export async function integrationRoutes(app: FastifyInstance) {
-  // Incoming webhook POST — token-authenticated, no user session
+  // Incoming webhook POST — token-authenticated, no user session.
+  // Accepts a plain string body OR a JSON payload from GitHub/Jira/Grafana;
+  // the webhook's stored `kind` decides how to format the message.
   app.post('/api/hooks/incoming/:token', async (req, reply) => {
     const { token } = req.params as any;
     const body = req.body as any;
-    const text = typeof body === 'string' ? body : body?.text ?? body?.message ?? '';
-    if (!text) return reply.code(400).send({ error: 'text_required' });
+    const isJsonObject = body && typeof body === 'object' && !Array.isArray(body);
+    // Fallback text: prefer common Slack-style fields, then a JSON dump, then
+    // a sentinel so we always have *something* to log if formatting fails.
+    const fallbackText = typeof body === 'string'
+      ? body
+      : (isJsonObject ? (body.text ?? body.message ?? JSON.stringify(body).slice(0, 1000)) : '');
     try {
-      const result = await postViaIncomingWebhook(token, String(text));
+      const result = await postViaIncomingWebhook(
+        token,
+        String(fallbackText || '(empty payload)'),
+        isJsonObject ? body : undefined,
+        req.headers as Record<string, string | string[] | undefined>
+      );
       return result;
     } catch (e: any) {
       return reply.code(e.statusCode ?? 500).send({ error: e.message });
     }
   });
 
-  // Authenticated webhook management
+  // Authenticated webhook management. Optional `kind` selects a formatter
+  // for inbound payloads ('generic' | 'github' | 'jira' | 'grafana').
   app.post('/api/channels/:channel_id/webhooks/incoming', { preHandler: authPlugin }, async (req, reply) => {
     const { channel_id } = req.params as any;
-    const { name } = req.body as any;
+    const { name, kind } = req.body as any;
+    const safeKind = (['generic','github','jira','grafana'] as const).includes(kind) ? kind : 'generic';
     try {
-      return await createIncomingWebhook(req.auth!, channel_id, name ?? 'Webhook', req.ip ?? null);
+      return await createIncomingWebhook(req.auth!, channel_id, name ?? 'Webhook', req.ip ?? null, safeKind);
     } catch (e: any) {
       return reply.code(e.statusCode ?? 500).send({ error: e.message });
     }
@@ -536,19 +594,47 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   app.patch('/api/admin/workspace', async (req, reply) => {
+    // Logo / favicon are stored as base64 data URLs and served unauthenticated
+    // to the login page. SVG is deliberately excluded — it can reference
+    // external resources (<image href="…">) and would let a tenant fingerprint
+    // every visitor who loads their login page.
+    //
+    // Size budgets are expressed against the encoded data URL length to match
+    // the frontend's raw-byte caps: 250KB raw + ~33% base64 overhead + the
+    // "data:image/...;base64," prefix ≈ 334_000 chars; favicon 50KB → ≈ 67_000.
+    const LogoUrl = z.string()
+      .regex(/^data:image\/(png|jpeg|jpg|gif|webp);base64,/, 'logo_must_be_png_jpeg_gif_or_webp')
+      .max(334_000, 'logo_too_large');
+    const FaviconUrl = z.string()
+      .regex(/^data:image\/(png|jpeg|jpg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,/, 'favicon_must_be_png_jpeg_gif_webp_or_ico')
+      .max(67_000, 'favicon_too_large');
     const Body = z.object({
       display_name: z.string().min(1).max(128).optional(),
       brand_primary: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
       brand_secondary: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
       brand_accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
       classification_default: z.string().max(32).optional(),
-      retention_default_days: z.number().int().positive().max(36500).optional()
+      retention_default_days: z.number().int().positive().max(36500).optional(),
+      product_name: z.string().max(64).nullable().optional(),
+      product_tagline: z.string().max(128).nullable().optional(),
+      logo_data_url: LogoUrl.nullable().optional(),
+      favicon_data_url: FaviconUrl.nullable().optional(),
+      support_email: z.string().email().max(254).nullable().optional(),
+      footer_text: z.string().max(512).nullable().optional()
     });
     const parsed = Body.safeParse(req.body);
-    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input' });
+    if (!parsed.success) {
+      // Map Zod issues to a small, stable shape — don't leak internal codes/paths.
+      const issues = parsed.error.issues.map(i => ({
+        field: i.path.join('.') || null,
+        message: i.message
+      }));
+      return reply.code(400).send({ error: 'invalid_input', issues });
+    }
     try {
       await updateWorkspace(req.auth!, parsed.data);
       return { ok: true };
     } catch (e: any) { return reply.code(e.statusCode ?? 500).send({ error: e.message }); }
   });
+
 }

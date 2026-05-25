@@ -2,6 +2,7 @@ import { useStore } from '../lib/store';
 import { Search, Shield, Bot, Settings, Menu, MessageSquare, Calendar } from 'lucide-react';
 import { Kbd } from './ui/Kbd';
 import { UserMenu } from './UserMenu';
+import { InstallAppButton } from './InstallAppButton';
 
 export function TopBar() {
   const workspace = useStore(s => s.workspace);
@@ -88,6 +89,7 @@ export function TopBar() {
       </div>
 
       <div className="flex items-center gap-1">
+        <InstallAppButton variant="topbar" />
         <PanelToggle panel="ai" icon={<Bot size={16} />} label="AI assistant" />
         {isAdmin && <PanelToggle panel="admin" icon={<Shield size={16} />} label="Admin & compliance" />}
         <PanelToggle panel="settings" icon={<Settings size={16} />} label="Account settings" />

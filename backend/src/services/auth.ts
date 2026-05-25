@@ -127,8 +127,18 @@ export async function resolveSession(
 }
 
 export async function listUserWorkspaces(user_id: string): Promise<Workspace[]> {
+  // Explicit column list — never `SELECT *`. The workspaces table carries
+  // base64 logo/favicon data URLs (~hundreds of KB each); pulling them on
+  // every /api/auth/me would bloat the response for users in many companies.
+  // The company switcher only needs id, slug, display_name, brand colors.
   const r = await query<Workspace>(
-    `SELECT w.*
+    `SELECT w.id, w.slug, w.display_name,
+            w.brand_primary, w.brand_secondary, w.brand_accent,
+            w.classification_default, w.retention_default_days, w.created_at,
+            w.product_name, w.product_tagline,
+            NULL::text AS logo_data_url,
+            NULL::text AS favicon_data_url,
+            w.support_email, w.footer_text
        FROM workspaces w
        JOIN user_workspaces uw ON uw.workspace_id = w.id
        WHERE uw.user_id = $1

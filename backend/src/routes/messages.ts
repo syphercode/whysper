@@ -51,14 +51,27 @@ export async function messageRoutes(app: FastifyInstance) {
       // respecting their notification_pref so they don't get spammed in muted channels.
       const ids = result.mentioned_user_ids ?? [];
       if (ids.length > 0) {
-        const prefs = await query<{ user_id: string; notification_pref: string }>(
-          `SELECT user_id, COALESCE(notification_pref, 'all') AS notification_pref
-             FROM channel_members
-             WHERE channel_id = $1 AND user_id = ANY($2::uuid[])`,
+        // Pull both notify_pref and the recipient's DND-until in one query.
+        // dnd_until in the future suppresses Web Push (background notification)
+        // entirely; the in-app mention:new event still fires so the user sees
+        // a badge when they return to the app.
+        const prefs = await query<{
+          user_id: string;
+          notification_pref: string;
+          dnd_until: string | null;
+        }>(
+          `SELECT cm.user_id,
+                  COALESCE(cm.notification_pref, 'all') AS notification_pref,
+                  u.dnd_until
+             FROM channel_members cm
+             JOIN users u ON u.id = cm.user_id
+             WHERE cm.channel_id = $1 AND cm.user_id = ANY($2::uuid[])`,
           [channel_id, ids]
         );
         const prefByUser = new Map(prefs.rows.map(r => [r.user_id, r.notification_pref]));
+        const dndByUser  = new Map(prefs.rows.map(r => [r.user_id, r.dnd_until]));
         const snippet = (result.message.body || '').slice(0, 240);
+        const nowMs = Date.now();
         for (const uid of ids) {
           // Members get their stored pref; non-members (e.g. public channel) default to 'all'.
           if ((prefByUser.get(uid) ?? 'all') === 'none') continue;
@@ -70,6 +83,9 @@ export async function messageRoutes(app: FastifyInstance) {
             snippet,
             created_at: result.message.created_at
           });
+          const dndAt = dndByUser.get(uid);
+          const inDnd = !!(dndAt && new Date(dndAt).getTime() > nowMs);
+          if (inDnd) continue; // suppress Web Push during snooze
           // Also fire Web Push (best-effort) for background/closed tabs.
           sendPushToUser(uid, {
             title: `${req.auth!.user.display_name} mentioned you`,

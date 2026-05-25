@@ -17,8 +17,10 @@ import { Toaster } from '../components/Toaster';
 import { ShortcutsHelp } from '../components/ShortcutsHelp';
 import { ProfileSheet } from '../components/ProfileSheet';
 import { fireDesktop, playDing } from '../lib/notifications';
+import { syncDndFromServer } from '../lib/dnd';
 import { bootstrapIdentity, decryptFromChannel, ensureChannelKey, peekBootstrap } from '../lib/e2ee';
 import { RestorePassphraseModal } from '../components/RestorePassphraseModal';
+import { OnboardingTour } from '../components/OnboardingTour';
 import { usePermalink } from '../lib/usePermalink';
 import { applyBrandColor } from '../lib/brandColors';
 
@@ -84,6 +86,7 @@ export function AppShell() {
         const { setActiveWorkspaceId } = await import('../lib/api');
         setActiveWorkspaceId(me.workspace.id);
         setAuth(me.user, me.workspace, me.permissions, me.workspaces);
+        syncDndFromServer(me.user.dnd_until ?? null);
       })
       .catch(() => { clearAuth(); navigate('/login'); });
   }, [user, setAuth, clearAuth, navigate]);
@@ -140,6 +143,23 @@ export function AppShell() {
     const onChannelNotifyPref = (p: { channel_id: string; preference: 'all' | 'mentions' | 'none' }) => {
       setChannelNotifyPrefStore(p.channel_id, p.preference);
     };
+    const onChannelStar = (p: { channel_id: string; starred: boolean }) => {
+      useStore.getState().setChannelStarred(p.channel_id, p.starred);
+    };
+    const onChannelIncident = (p: {
+      channel_id: string;
+      incident_active: boolean;
+      incident_started_at: string | null;
+      incident_started_by: string | null;
+      incident_summary: string | null;
+    }) => {
+      patchChannel(p.channel_id, {
+        incident_active: p.incident_active,
+        incident_started_at: p.incident_started_at,
+        incident_started_by: p.incident_started_by,
+        incident_summary: p.incident_summary
+      });
+    };
     const onMentionNew = (p: { channel_id: string; author_id: string; author_name: string; snippet: string }) => {
       const state = useStore.getState();
       const channel = state.channels.find(c => c.id === p.channel_id);
@@ -181,6 +201,8 @@ export function AppShell() {
     socket.on('huddle:ended', onHuddleEnded);
     socket.on('channel:read', onChannelRead);
     socket.on('channel:notify_pref', onChannelNotifyPref);
+    socket.on('channel:star', onChannelStar);
+    socket.on('channel:incident', onChannelIncident);
     socket.on('mention:new', onMentionNew);
     const onUserStatus = (p: { user_id: string; status_emoji: string | null; status_text: string | null; status_expires_at: string | null }) => {
       setUserStatus(p.user_id, { emoji: p.status_emoji, text: p.status_text, expires_at: p.status_expires_at });
@@ -257,6 +279,8 @@ export function AppShell() {
       socket.off('huddle:ended', onHuddleEnded);
       socket.off('channel:read', onChannelRead);
       socket.off('channel:notify_pref', onChannelNotifyPref);
+      socket.off('channel:star', onChannelStar);
+      socket.off('channel:incident', onChannelIncident);
       socket.off('mention:new', onMentionNew);
       socket.off('user:status', onUserStatus);
       socket.off('channel:updated', onChannelUpdated);
@@ -355,6 +379,7 @@ export function AppShell() {
           onDone={() => setRestorePromptOpen(false)}
         />
       )}
+      <OnboardingTour />
       <Toaster />
     </div>
   );

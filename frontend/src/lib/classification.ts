@@ -10,6 +10,19 @@ export const CLASSIFICATION_COLORS: Record<Classification, string> = {
   SECRET:       '#7f1d1d'
 };
 
+// Mirrors backend CLASSIFICATION_ORDER (see backend/src/types/index.ts).
+// Higher number = more restrictive. Used by the AI transparency chip to
+// decide whether a channel is above the AI ceiling.
+export const CLASSIFICATION_ORDER: Record<Classification, number> = {
+  PUBLIC:       0,
+  INTERNAL:     1,
+  CONFIDENTIAL: 2,
+  CUI:          3,
+  EAR:          4,
+  ITAR:         5,
+  SECRET:       6
+};
+
 export const CLASSIFICATION_LABEL: Record<Classification, string> = {
   PUBLIC:       'Public',
   INTERNAL:     'Internal',

@@ -568,6 +568,12 @@ export async function updateWorkspace(
     brand_accent?: string;
     classification_default?: string;
     retention_default_days?: number;
+    product_name?: string | null;
+    product_tagline?: string | null;
+    logo_data_url?: string | null;
+    favicon_data_url?: string | null;
+    support_email?: string | null;
+    footer_text?: string | null;
   }
 ): Promise<void> {
   if (!ctx.permissions.has(PERMS.WORKSPACE_ADMIN)) {
@@ -583,6 +589,12 @@ export async function updateWorkspace(
   if (patch.brand_accent           !== undefined) set('brand_accent', patch.brand_accent);
   if (patch.classification_default !== undefined) set('classification_default', patch.classification_default);
   if (patch.retention_default_days !== undefined) set('retention_default_days', patch.retention_default_days);
+  if (patch.product_name           !== undefined) set('product_name', patch.product_name);
+  if (patch.product_tagline        !== undefined) set('product_tagline', patch.product_tagline);
+  if (patch.logo_data_url          !== undefined) set('logo_data_url', patch.logo_data_url);
+  if (patch.favicon_data_url       !== undefined) set('favicon_data_url', patch.favicon_data_url);
+  if (patch.support_email          !== undefined) set('support_email', patch.support_email);
+  if (patch.footer_text            !== undefined) set('footer_text', patch.footer_text);
   if (sets.length === 0) return;
   sets.push(`updated_at = now()`);
   params.push(ctx.workspace.id);

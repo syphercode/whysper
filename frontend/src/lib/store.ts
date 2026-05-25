@@ -17,6 +17,10 @@ export interface User {
   status_emoji?: string | null;
   status_text?: string | null;
   status_expires_at?: string | null;
+  /** ISO timestamp; if set and in the future, the user is in self-imposed DND. */
+  dnd_until?: string | null;
+  /** First-run flag — false until the user dismisses the welcome tour. */
+  completed_onboarding?: boolean;
 }
 
 export interface Workspace {
@@ -27,6 +31,12 @@ export interface Workspace {
   brand_secondary: string;
   brand_accent: string;
   classification_default: Classification;
+  product_name?: string | null;
+  product_tagline?: string | null;
+  logo_data_url?: string | null;
+  favicon_data_url?: string | null;
+  support_email?: string | null;
+  footer_text?: string | null;
 }
 
 export interface Channel {
@@ -45,6 +55,20 @@ export interface Channel {
   unread_count?: number;
   mention_count?: number;
   notification_pref?: 'all' | 'mentions' | 'none';
+  /** Per-user star — surfaces this channel in the Starred sidebar section. */
+  starred?: boolean;
+  /** When true, the channel is in active-incident mode — shows a big banner
+   *  and the channel sidebar marks it with a siren. */
+  incident_active?: boolean;
+  incident_started_at?: string | null;
+  incident_started_by?: string | null;
+  incident_summary?: string | null;
+  /** True when the current user is in this channel as a cross-workspace
+   *  guest. Triggers the "Shared with you" sidebar grouping + guest pill. */
+  is_guest?: boolean;
+  /** Display name of the channel's host workspace — only set when this is
+   *  a cross-org guest channel; null for channels in the active workspace. */
+  host_workspace_name?: string | null;
 }
 
 export interface Attachment {
@@ -221,6 +245,7 @@ interface State {
   updateChannelCounts: (channel_id: string, patch: Partial<Pick<Channel, 'unread_count' | 'mention_count'>>) => void;
   patchChannel: (channel_id: string, patch: Partial<Channel>) => void;
   setChannelNotifyPref: (channel_id: string, pref: 'all' | 'mentions' | 'none') => void;
+  setChannelStarred: (channel_id: string, starred: boolean) => void;
   bumpUnread: (channel_id: string, mention: boolean) => void;
   setMainView: (v: MainView) => void;
   setMeetings: (meetings: Meeting[]) => void;
@@ -476,6 +501,9 @@ export const useStore = create<State>((set) => ({
   })),
   setChannelNotifyPref: (channel_id, pref) => set((s) => ({
     channels: s.channels.map(c => c.id === channel_id ? { ...c, notification_pref: pref } : c)
+  })),
+  setChannelStarred: (channel_id, starred) => set((s) => ({
+    channels: s.channels.map(c => c.id === channel_id ? { ...c, starred } : c)
   })),
   bumpUnread: (channel_id, mention) => set((s) => ({
     channels: s.channels.map(c => c.id === channel_id

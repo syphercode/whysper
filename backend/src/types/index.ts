@@ -22,6 +22,12 @@ export interface Workspace {
   classification_default: Classification;
   retention_default_days: number;
   created_at: string;
+  product_name: string | null;
+  product_tagline: string | null;
+  logo_data_url: string | null;
+  favicon_data_url: string | null;
+  support_email: string | null;
+  footer_text: string | null;
 }
 
 export interface User {
@@ -36,6 +42,12 @@ export interface User {
   title: string | null;
   status: 'active' | 'suspended' | 'deactivated';
   presence: 'online' | 'away' | 'dnd' | 'offline';
+  /** If set and in the future, the user is in a self-imposed Do Not Disturb
+   *  window. Notifications (pings, desktop, push) are suppressed for the
+   *  duration. Distinct from `presence='dnd'`, which is a manual status. */
+  dnd_until: string | null;
+  /** First-run flag — true once the user has seen (or skipped) the welcome tour. */
+  completed_onboarding: boolean;
   created_at: string;
 }
 
@@ -52,6 +64,10 @@ export interface Channel {
   e2ee_enabled: boolean;
   retention_days: number | null;
   archived: boolean;
+  incident_active: boolean;
+  incident_started_at: string | null;
+  incident_started_by: string | null;
+  incident_summary: string | null;
   created_at: string;
 }
 

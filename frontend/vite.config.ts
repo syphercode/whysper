@@ -1,8 +1,40 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execSync } from 'node:child_process';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+
+// Rewrite the SW cache VERSION at build time so every deploy invalidates
+// the prior shell cache. Dev keeps the placeholder 'whysper-v1' (the SW is
+// served verbatim from public/ in dev).
+function swVersionPlugin(): Plugin {
+  return {
+    name: 'whysper-sw-version',
+    apply: 'build',
+    closeBundle() {
+      const swPath = resolve(__dirname, 'dist', 'sw.js');
+      if (!existsSync(swPath)) return;
+      let tag: string;
+      try {
+        tag = execSync('git rev-parse --short HEAD', { cwd: __dirname }).toString().trim();
+      } catch {
+        tag = Date.now().toString(36);
+      }
+      const src = readFileSync(swPath, 'utf8');
+      const next = src.replace(
+        /const VERSION = 'whysper-v1';/,
+        `const VERSION = 'whysper-${tag}';`
+      );
+      if (next !== src) writeFileSync(swPath, next);
+    }
+  };
+}
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), swVersionPlugin()],
   server: {
     port: 5173,
     proxy: {

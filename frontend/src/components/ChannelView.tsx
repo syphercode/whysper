@@ -5,13 +5,15 @@ import { getSocket } from '../lib/socket';
 import { ClassificationBanner } from './ClassificationBanner';
 import { MessageList } from './MessageList';
 import { MessageComposer } from './MessageComposer';
-import { Phone, Bot, Hash, FolderOpen, ShieldCheck, Lock, Pin, Settings2 } from 'lucide-react';
+import { Phone, Bot, Hash, FolderOpen, ShieldCheck, Lock, Pin, Settings2, AlertTriangle } from 'lucide-react';
 import { EmptyState } from './ui/EmptyState';
 import { HuddleBanner } from './HuddleBanner';
 import { NotifyPrefMenu } from './NotifyPrefMenu';
 import { decryptFromChannel } from '../lib/e2ee';
 import { GoPrivateConfirm } from './GoPrivateConfirm';
 import { DeviceCheckModal } from './DeviceCheckModal';
+import { AiPrivacyChip } from './AiPrivacyChip';
+import { IncidentBanner } from './IncidentBanner';
 
 export function ChannelView() {
   const activeChannelId = useStore(s => s.activeChannelId);
@@ -127,6 +129,7 @@ export function ChannelView() {
   return (
     <main className="flex-1 flex flex-col overflow-hidden">
       <ClassificationBanner classification={channel.classification} />
+      <IncidentBanner channel={channel} />
 
       <header className="h-12 px-4 flex items-center gap-3 border-b border-sj-border bg-sj-panel shrink-0">
         <div className="flex items-baseline gap-2">
@@ -145,6 +148,19 @@ export function ChannelView() {
               <ShieldCheck size={11} /> Encrypted
             </span>
           )}
+          {channel.is_guest && (
+            <span
+              data-tip={channel.host_workspace_name ? `You're a guest in ${channel.host_workspace_name}` : 'Cross-workspace guest'}
+              data-tip-side="bottom"
+              className="text-[10px] font-mono uppercase tracking-wider text-violet-300 flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-950/40 border border-violet-700/40"
+            >
+              Guest{channel.host_workspace_name ? ` · ${channel.host_workspace_name}` : ''}
+            </span>
+          )}
+          <AiPrivacyChip
+            channelClassification={channel.classification}
+            channelE2ee={channel.e2ee_enabled}
+          />
         </div>
         {channel.topic && (
           <span className="text-sm text-sj-muted truncate">{channel.topic}</span>
@@ -171,6 +187,26 @@ export function ChannelView() {
             </button>
           )}
           <NotifyPrefMenu channelId={channel.id} />
+          {!channel.incident_active && (
+            <button
+              onClick={async () => {
+                const summary = window.prompt('Declare an incident here? Optional one-line summary:', '');
+                if (summary === null) return;
+                try {
+                  await api(`/api/channels/${channel.id}/incident`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ active: true, summary: summary || null })
+                  });
+                } catch (e: any) {
+                  toast('error', e.payload?.error || 'Could not declare incident');
+                }
+              }}
+              data-tip="Declare an incident — pins a banner and audits the action"
+              className="px-2 py-1 text-xs bg-sj-panel2 hover:bg-amber-900/30 border border-sj-border hover:border-amber-700/60 rounded flex items-center gap-1.5 text-sj-muted hover:text-amber-200 transition-colors"
+            >
+              <AlertTriangle size={12} /> Incident
+            </button>
+          )}
           <button onClick={() => setRightPanel('files')}
             data-tip="Files in this channel"
             className="px-2 py-1 text-xs bg-sj-panel2 hover:bg-sj-panel3 border border-sj-border rounded flex items-center gap-1.5 transition-colors">

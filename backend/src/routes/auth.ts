@@ -46,6 +46,33 @@ export async function authRoutes(app: FastifyInstance) {
     return { ok: true, workspace_slug: r.workspace_slug, email: r.email };
   });
 
+  // Public whitelabel lookup — the login page fetches this for the
+  // workspace slug the user typed in, so it can render that company's
+  // logo, product name, and tagline before they sign in.
+  // Rate limited tightly: this is the cheapest endpoint for enumerating
+  // workspace slugs (200 vs 404) and pulls multi-hundred-KB payloads.
+  app.get('/api/public/workspaces/:slug/branding', {
+    config: { rateLimit: { max: 30, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
+    const { slug } = req.params as any;
+    const { query } = await import('../db/index.js');
+    const r = await query<{
+      slug: string; display_name: string;
+      product_name: string | null; product_tagline: string | null;
+      logo_data_url: string | null; favicon_data_url: string | null;
+      brand_primary: string | null; support_email: string | null;
+      footer_text: string | null;
+    }>(
+      `SELECT slug, display_name, product_name, product_tagline,
+              logo_data_url, favicon_data_url, brand_primary,
+              support_email, footer_text
+         FROM workspaces WHERE slug = $1`,
+      [slug]
+    );
+    if (r.rowCount === 0) return reply.code(404).send({ error: 'not_found' });
+    return r.rows[0];
+  });
+
   app.post('/api/auth/login', async (req, reply) => {
     const Body = z.object({
       workspace: z.string(),
@@ -302,6 +329,94 @@ export async function authRoutes(app: FastifyInstance) {
       user_id: req.auth!.user.id, presence: parsed.data.presence
     });
     return { ok: true, presence: parsed.data.presence };
+  });
+
+  // First-run onboarding ack. Sets users.completed_onboarding = true so the
+  // tour won't replay on the next login. Idempotent — safe to call multiple
+  // times; "Skip" and "Finish" both POST here.
+  app.post('/api/me/onboarding/complete', { preHandler: authPlugin }, async (req) => {
+    await query(`UPDATE users SET completed_onboarding = TRUE, updated_at = now()
+                  WHERE id = $1 AND completed_onboarding = FALSE`,
+      [req.auth!.user.id]);
+    return { ok: true };
+  });
+
+  // --- Saved searches ---------------------------------------------------
+  // Per-user, workspace-scoped. Stores everything the SearchBar needs to
+  // re-apply a filter in one click. Capped at 50 per user to bound abuse.
+  app.get('/api/me/saved-searches', { preHandler: authPlugin }, async (req) => {
+    const r = await query(
+      `SELECT id, name, query, channel_id, author_id, date_preset,
+              date_from, date_to, created_at
+         FROM saved_searches
+         WHERE user_id = $1 AND workspace_id = $2
+         ORDER BY created_at DESC LIMIT 50`,
+      [req.auth!.user.id, req.auth!.workspace.id]
+    );
+    return { searches: r.rows };
+  });
+
+  app.post('/api/me/saved-searches', { preHandler: authPlugin }, async (req, reply) => {
+    const Body = z.object({
+      name:        z.string().min(1).max(80),
+      query:       z.string().min(1).max(400),
+      channel_id:  z.string().uuid().nullable().optional(),
+      author_id:   z.string().uuid().nullable().optional(),
+      date_preset: z.enum(['any','today','week','month','custom']).optional(),
+      date_from:   z.string().datetime().nullable().optional(),
+      date_to:     z.string().datetime().nullable().optional()
+    });
+    const parsed = Body.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input', issues: parsed.error.issues });
+    const countRes = await query<{ c: number }>(
+      `SELECT COUNT(*)::int AS c FROM saved_searches WHERE user_id = $1`,
+      [req.auth!.user.id]);
+    if ((countRes.rows[0]?.c ?? 0) >= 50) {
+      return reply.code(409).send({ error: 'limit_reached' });
+    }
+    const r = await query<{ id: string }>(
+      `INSERT INTO saved_searches
+         (user_id, workspace_id, name, query, channel_id, author_id,
+          date_preset, date_from, date_to)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       RETURNING id`,
+      [
+        req.auth!.user.id, req.auth!.workspace.id,
+        parsed.data.name, parsed.data.query,
+        parsed.data.channel_id ?? null,
+        parsed.data.author_id  ?? null,
+        parsed.data.date_preset ?? null,
+        parsed.data.date_from ? new Date(parsed.data.date_from) : null,
+        parsed.data.date_to   ? new Date(parsed.data.date_to)   : null
+      ]
+    );
+    return { id: r.rows[0].id };
+  });
+
+  app.delete('/api/me/saved-searches/:id', { preHandler: authPlugin }, async (req) => {
+    const { id } = req.params as any;
+    await query(
+      `DELETE FROM saved_searches WHERE id = $1 AND user_id = $2`,
+      [id, req.auth!.user.id]
+    );
+    return { ok: true };
+  });
+
+  // Do Not Disturb / snooze. A null `until` clears DND. Anything in the past
+  // is treated as a clear. Notification suppression is enforced both
+  // client-side (gates sounds + desktop notifications) and server-side
+  // (mention socket emit + future Web Push send).
+  app.patch('/api/me/dnd', { preHandler: authPlugin }, async (req, reply) => {
+    const Body = z.object({
+      until: z.string().datetime().nullable()
+    });
+    const parsed = Body.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input', issues: parsed.error.issues });
+    const until = parsed.data.until ? new Date(parsed.data.until) : null;
+    const effective = until && until.getTime() > Date.now() ? until : null;
+    await query(`UPDATE users SET dnd_until = $1, updated_at = now() WHERE id = $2`,
+      [effective, req.auth!.user.id]);
+    return { ok: true, dnd_until: effective ? effective.toISOString() : null };
   });
 
   // --- E2EE: publish/lookup public keys ------------------------------

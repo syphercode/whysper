@@ -12,7 +12,7 @@ import {
 
 type Tab = 'info' | 'people';
 
-interface Member { user_id: string; display_name: string; has_public_key: boolean; }
+interface Member { user_id: string; display_name: string; has_public_key: boolean; is_guest?: boolean; home_workspace?: string | null; }
 
 const CLASS_OPTIONS: Classification[] = ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'CUI', 'EAR', 'ITAR', 'SECRET'];
 
@@ -293,12 +293,44 @@ function PeopleTab({ channel, meId }: { channel: Channel; meId: string }) {
   return (
     <div className="p-3 space-y-3 text-sm">
       {channel.type !== 'direct' && (
-        <button
-          onClick={() => setAdderOpen(true)}
-          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs bg-sj-panel2 hover:bg-sj-panel3 border border-sj-border rounded text-sj-muted hover:text-sj-text"
-        >
-          <UserPlus size={12} /> Add people
-        </button>
+        <div className="space-y-2">
+          <button
+            onClick={() => setAdderOpen(true)}
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs bg-sj-panel2 hover:bg-sj-panel3 border border-sj-border rounded text-sj-muted hover:text-sj-text"
+          >
+            <UserPlus size={12} /> Add people
+          </button>
+          {!channel.is_guest && (
+            <button
+              onClick={async () => {
+                const email = window.prompt(
+                  'Invite a user from another company.\n\nEnter the email address of an existing Whysper user. They\'ll get access to this channel only, not your workspace.'
+                );
+                if (!email) return;
+                try {
+                  const r = await api<{ email: string; display_name: string; is_guest: boolean }>(
+                    `/api/channels/${channel.id}/guests`,
+                    { method: 'POST', body: JSON.stringify({ email }) }
+                  );
+                  toast(r.is_guest ? 'success' : 'info',
+                    r.is_guest
+                      ? `${r.display_name} added as guest.`
+                      : `${r.display_name} added as a normal member (same workspace).`
+                  );
+                  // Refresh member list.
+                  api<{ members: Member[] }>(`/api/channels/${channel.id}/members`).then(x => setMembers(x.members));
+                } catch (e: any) {
+                  toast('error', e.payload?.error === 'user_not_found'
+                    ? 'No Whysper user with that email — invite them to a workspace first.'
+                    : e.payload?.error || 'Could not invite guest');
+                }
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs bg-sj-panel2 hover:bg-violet-950/40 border border-sj-border hover:border-violet-700/60 rounded text-sj-muted hover:text-violet-200"
+            >
+              <Users size={12} /> Invite from another workspace
+            </button>
+          )}
+        </div>
       )}
 
       {channel.e2ee_enabled && (
@@ -330,6 +362,14 @@ function PeopleTab({ channel, meId }: { channel: Channel; meId: string }) {
                 <div className="text-sm text-sj-text truncate flex items-center gap-1.5">
                   <span className="truncate">{u?.display_name ?? m.display_name}</span>
                   {m.user_id === meId && <span className="text-[10px] text-sj-dim">(you)</span>}
+                  {m.is_guest && (
+                    <span
+                      data-tip={m.home_workspace ? `Guest from ${m.home_workspace}` : 'Guest from another workspace'}
+                      className="text-[9px] font-semibold uppercase tracking-wide px-1 rounded text-violet-300 bg-violet-950/40 border border-violet-700/40"
+                    >
+                      Guest
+                    </span>
+                  )}
                   {status.emoji && <span className="text-xs text-sj-dim shrink-0">{status.emoji}</span>}
                   {!m.has_public_key && channel.e2ee_enabled && (
                     <span data-tip="No encryption key published" className="ml-1 text-amber-400">
@@ -338,7 +378,7 @@ function PeopleTab({ channel, meId }: { channel: Channel; meId: string }) {
                   )}
                 </div>
                 <div className="text-[11px] text-sj-dim truncate">
-                  {status.text || u?.email}
+                  {m.is_guest && m.home_workspace ? `${m.home_workspace} · ` : ''}{status.text || u?.email}
                 </div>
               </div>
               {canRemove && (

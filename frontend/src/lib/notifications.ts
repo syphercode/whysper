@@ -1,6 +1,8 @@
 // Lightweight notification helpers: Web Audio "ding", browser Notification API,
 // and local-prefs for global mute / sound toggles.
 
+import { isDndActive } from './dnd';
+
 const PREF_SOUND   = 'sc_notif_sound';
 const PREF_DESKTOP = 'sc_notif_desktop';
 
@@ -48,6 +50,7 @@ function getCtx(): AudioContext | null {
 
 /** Play a soft two-tone ding (~120ms). No external assets. */
 export function playDing() {
+  if (isDndActive()) return;
   const prefs = getPrefs();
   if (!prefs.sound) return;
   const audio = getCtx();
@@ -81,6 +84,7 @@ interface FireOpts {
 /** Fire a desktop Notification — silently no-ops if disabled or denied. */
 export function fireDesktop(opts: FireOpts): Notification | null {
   if (typeof Notification === 'undefined') return null;
+  if (isDndActive()) return null;
   const prefs = getPrefs();
   if (!prefs.desktop || prefs.permission !== 'granted') return null;
   if (!opts.alwaysFire && document.visibilityState === 'visible') return null;

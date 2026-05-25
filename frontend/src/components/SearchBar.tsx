@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../lib/store';
-import { getToken } from '../lib/api';
-import { Search, X, Hash, AtSign, Calendar, Check } from 'lucide-react';
+import { api, getToken } from '../lib/api';
+import { Search, X, Hash, AtSign, Calendar, Check, Bookmark, Trash2 } from 'lucide-react';
 import { effectivePresence } from '../lib/userStatus';
 import { PresenceDot } from './ui/PresenceDot';
 
@@ -11,6 +11,17 @@ interface Result {
   user_id: string;
   body: string;
   created_at: string;
+}
+
+interface SavedSearch {
+  id: string;
+  name: string;
+  query: string;
+  channel_id: string | null;
+  author_id: string | null;
+  date_preset: DatePreset | null;
+  date_from: string | null;
+  date_to: string | null;
 }
 
 type DatePreset = 'any' | 'today' | 'week' | 'month' | 'custom';
@@ -36,6 +47,11 @@ export function SearchBar() {
   const [loading, setLoading] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Saved searches — loaded once when the dialog first opens.
+  const [saved, setSaved] = useState<SavedSearch[]>([]);
+  const [savedLoaded, setSavedLoaded] = useState(false);
+  const [showSavedMenu, setShowSavedMenu] = useState(false);
 
   const channels = useStore(s => s.channels);
   const usersById = useStore(s => s.usersById);
@@ -63,6 +79,54 @@ export function SearchBar() {
   useEffect(() => {
     if (open) setTimeout(() => inputRef.current?.focus(), 30);
   }, [open]);
+
+  // Lazy-load saved searches on first open.
+  useEffect(() => {
+    if (!open || savedLoaded) return;
+    api<{ searches: SavedSearch[] }>('/api/me/saved-searches')
+      .then(r => { setSaved(r.searches ?? []); setSavedLoaded(true); })
+      .catch(() => setSavedLoaded(true));
+  }, [open, savedLoaded]);
+
+  function applySaved(s: SavedSearch) {
+    setQ(s.query);
+    setChannelFilter(s.channel_id ?? null);
+    setUserFilter(s.author_id ?? null);
+    setDatePreset(s.date_preset ?? 'any');
+    setCustomFrom(s.date_from ? s.date_from.slice(0, 10) : '');
+    setCustomTo(s.date_to     ? s.date_to.slice(0, 10)   : '');
+    setShowSavedMenu(false);
+  }
+
+  async function saveCurrent() {
+    if (!q.trim()) return;
+    const name = window.prompt('Name this search', q.trim().slice(0, 40));
+    if (!name) return;
+    try {
+      await api('/api/me/saved-searches', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          query: q,
+          channel_id:  channelFilter,
+          author_id:   userFilter,
+          date_preset: datePreset,
+          date_from:   customFrom ? new Date(customFrom + 'T00:00:00').toISOString() : null,
+          date_to:     customTo   ? new Date(customTo   + 'T00:00:00').toISOString() : null
+        })
+      });
+      // Refresh the list.
+      const r = await api<{ searches: SavedSearch[] }>('/api/me/saved-searches');
+      setSaved(r.searches ?? []);
+    } catch { /* non-fatal */ }
+  }
+
+  async function deleteSaved(id: string) {
+    try {
+      await api(`/api/me/saved-searches/${id}`, { method: 'DELETE' });
+      setSaved(saved.filter(s => s.id !== id));
+    } catch { /* non-fatal */ }
+  }
 
   // Resolve the date preset to before/after ISO timestamps.
   const dateBounds = useMemo<{ after?: string; before?: string }>(() => {
@@ -172,6 +236,57 @@ export function SearchBar() {
             placeholder="Search messages…"
             className="flex-1 bg-transparent focus:outline-none text-sm"
           />
+          <div className="relative">
+            <button
+              onClick={() => setShowSavedMenu(o => !o)}
+              data-tip="Saved searches"
+              data-tip-side="bottom"
+              aria-haspopup="menu"
+              aria-expanded={showSavedMenu}
+              className={`p-1 rounded ${showSavedMenu ? 'text-sj-text bg-sj-panel2' : 'text-sj-muted hover:text-sj-text'}`}
+            >
+              <Bookmark size={14} />
+            </button>
+            {showSavedMenu && (
+              <div role="menu"
+                className="absolute right-0 top-full mt-1 z-30 w-72 max-h-80 overflow-y-auto bg-sj-panel border border-sj-border rounded-md shadow-pop">
+                <div className="px-3 py-1.5 section-heading border-b border-sj-border flex items-center justify-between">
+                  <span>Saved searches</span>
+                  {q.trim() && (
+                    <button
+                      onClick={saveCurrent}
+                      className="text-[11px] text-sj-crimson hover:text-sj-text"
+                    >+ Save current</button>
+                  )}
+                </div>
+                {saved.length === 0 ? (
+                  <div className="px-3 py-3 text-xs text-sj-dim">
+                    No saved searches yet. Type a query + filters, then click <Bookmark size={10} className="inline" /> + Save current.
+                  </div>
+                ) : saved.map(s => (
+                  <div key={s.id} className="group flex items-center gap-1 px-3 py-1.5 hover:bg-sj-panel2">
+                    <button
+                      onClick={() => applySaved(s)}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="text-sm text-sj-text truncate">{s.name}</div>
+                      <div className="text-[11px] text-sj-dim truncate">
+                        {s.query}{s.date_preset && s.date_preset !== 'any' ? ` · ${s.date_preset}` : ''}
+                      </div>
+                    </button>
+                    <button
+                      onClick={(e) => { e.stopPropagation(); deleteSaved(s.id); }}
+                      data-tip="Delete saved search"
+                      className="p-1 text-sj-dim hover:text-sj-crimson opacity-0 group-hover:opacity-100"
+                      aria-label="Delete saved search"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <button onClick={() => setOpen(false)} className="p-1 text-sj-muted hover:text-sj-text" aria-label="Close search">
             <X size={14} />
           </button>

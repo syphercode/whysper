@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useStore, Channel } from '../lib/store';
 import { CLASSIFICATION_COLORS } from '../lib/classification';
-import { Hash, Lock, MessageSquare, Plus, ChevronDown, ChevronRight, UserPlus, ShieldCheck } from 'lucide-react';
+import { Hash, Lock, MessageSquare, Plus, ChevronDown, ChevronRight, UserPlus, ShieldCheck, Star, AlertTriangle, Users } from 'lucide-react';
 import { Badge } from './ui/Badge';
 import { Skeleton } from './ui/Skeleton';
 import { NewDmModal } from './NewDmModal';
@@ -9,13 +9,16 @@ import { NewChannelModal } from './NewChannelModal';
 import { CompanySwitcher } from './CompanySwitcher';
 import { PresenceDot } from './ui/PresenceDot';
 import { effectivePresence, effectiveStatus } from '../lib/userStatus';
+import { api } from '../lib/api';
 
-type SectionKey = 'public' | 'private' | 'direct';
+type SectionKey = 'starred' | 'public' | 'private' | 'direct' | 'shared';
 
 const SECTION_LABEL: Record<SectionKey, string> = {
+  starred: 'Starred',
   public: 'Channels',
   private: 'Private',
-  direct: 'Direct messages'
+  direct: 'Direct messages',
+  shared: 'Shared with you'
 };
 
 export function ChannelSidebar() {
@@ -26,18 +29,41 @@ export function ChannelSidebar() {
   const sidebarOpen = useStore(s => s.sidebarOpen);
   const setSidebarOpen = useStore(s => s.setSidebarOpen);
   const [collapsed, setCollapsed] = useState<Record<SectionKey, boolean>>({
-    public: false, private: false, direct: false
+    starred: false, public: false, private: false, direct: false, shared: false
   });
+  const setChannelStarred = useStore(s => s.setChannelStarred);
+  const toast = useStore(s => s.toast);
   const [dmModalOpen, setDmModalOpen] = useState(false);
   const [channelModalOpen, setChannelModalOpen] = useState(false);
   const usersById = useStore(s => s.usersById);
   const presence = useStore(s => s.presence);
 
+  // Starred channels are surfaced into their own section but still appear in
+  // their natural section below so power-users keep an unfiltered view.
+  // Guest channels (cross-org) collapse into "Shared" and are *removed*
+  // from the per-type sections — they don't belong to the active workspace's
+  // public/private lists.
   const grouped: Record<SectionKey, Channel[]> = {
-    public: channels.filter(c => c.type === 'public'),
-    private: channels.filter(c => c.type === 'private'),
-    direct: channels.filter(c => c.type === 'direct' || c.type === 'group_dm')
+    starred: channels.filter(c => !!c.starred),
+    public:  channels.filter(c => c.type === 'public'  && !c.is_guest),
+    private: channels.filter(c => c.type === 'private' && !c.is_guest),
+    direct:  channels.filter(c => (c.type === 'direct' || c.type === 'group_dm') && !c.is_guest),
+    shared:  channels.filter(c => !!c.is_guest)
   };
+
+  async function toggleStar(channel: Channel) {
+    const next = !channel.starred;
+    setChannelStarred(channel.id, next); // optimistic
+    try {
+      await api(`/api/channels/${channel.id}/star`, {
+        method: 'PATCH',
+        body: JSON.stringify({ starred: next })
+      });
+    } catch (e: any) {
+      setChannelStarred(channel.id, !next); // rollback
+      toast('error', e.payload?.error || 'Could not update star');
+    }
+  }
 
   function Item({ channel }: { channel: Channel }) {
     const active = channel.id === activeChannelId;
@@ -82,7 +108,35 @@ export function ChannelSidebar() {
         <span className="flex-1 text-left truncate text-sm">
           {label}
           {peerStatusEmoji && <span className="ml-1 text-sj-dim text-xs">{peerStatusEmoji}</span>}
+          {channel.is_guest && channel.host_workspace_name && (
+            <span className="ml-1.5 text-[10px] text-sj-dim font-normal truncate">· {channel.host_workspace_name}</span>
+          )}
         </span>
+        {/* Star toggle: stays visible if starred, fades-in on hover otherwise. */}
+        <span
+          role="button"
+          tabIndex={0}
+          aria-pressed={!!channel.starred}
+          aria-label={channel.starred ? 'Unstar channel' : 'Star channel'}
+          onClick={(e) => { e.stopPropagation(); toggleStar(channel); }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault(); e.stopPropagation(); toggleStar(channel);
+            }
+          }}
+          className={`shrink-0 transition-opacity ${
+            channel.starred ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          <Star
+            size={11}
+            className={channel.starred ? 'text-amber-400' : 'text-sj-muted hover:text-amber-400'}
+            fill={channel.starred ? 'currentColor' : 'none'}
+          />
+        </span>
+        {channel.incident_active && (
+          <AlertTriangle size={11} className="text-amber-400 shrink-0 animate-pulse" aria-label="Active incident" />
+        )}
         {channel.e2ee_enabled && (
           <ShieldCheck size={11} className="text-cyan-400 shrink-0" aria-label="End-to-end encrypted" />
         )}
@@ -105,6 +159,7 @@ export function ChannelSidebar() {
     const items = grouped[k];
     const isDirect = k === 'direct';
     // Always show direct section so the "+ DM" button is visible even with zero DMs.
+    // The starred section is hidden until the user stars at least one channel.
     if (items.length === 0 && !isDirect) return null;
     const isCollapsed = collapsed[k];
     const unreadTotal = items.reduce((sum, c) => sum + (c.unread_count ?? 0), 0);
@@ -194,9 +249,11 @@ export function ChannelSidebar() {
       )}
       <aside className={`${wrapperBase} ${wrapperResponsive} py-2 px-1`}>
       <CompanySwitcher />
+      <Section k="starred" />
       <Section k="public" />
       <Section k="private" />
       <Section k="direct" />
+      <Section k="shared" />
 
       <button
         type="button"

@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { authPlugin } from '../middleware/auth.js';
 import {
   listChannels, getChannel, createChannel, joinChannel, openDirectMessage,
-  archiveChannel, markChannelRead, setChannelNotifyPref, canAccessChannel
+  archiveChannel, markChannelRead, setChannelNotifyPref, setChannelStarred,
+  setChannelIncident, inviteGuestToChannel, canAccessChannel
 } from '../services/channels.js';
 import { broadcastChannel, broadcastUser } from '../sockets/index.js';
 import { query } from '../db/index.js';
@@ -389,10 +390,14 @@ export async function channelRoutes(app: FastifyInstance) {
     if (!await canAccessChannel(req.auth!.user.id, id)) {
       return reply.code(403).send({ error: 'forbidden' });
     }
-    const r = await query<{ user_id: string; display_name: string; has_public_key: boolean }>(
-      `SELECT cm.user_id, u.display_name, (pk.user_id IS NOT NULL) AS has_public_key
+    const r = await query<{ user_id: string; display_name: string; has_public_key: boolean; is_guest: boolean; home_workspace: string | null }>(
+      `SELECT cm.user_id, u.display_name,
+              (pk.user_id IS NOT NULL) AS has_public_key,
+              COALESCE(cm.is_guest, FALSE) AS is_guest,
+              w.display_name AS home_workspace
          FROM channel_members cm
          JOIN users u ON u.id = cm.user_id
+         LEFT JOIN workspaces w ON w.id = u.workspace_id
          LEFT JOIN user_public_keys pk ON pk.user_id = cm.user_id
         WHERE cm.channel_id = $1
         ORDER BY u.display_name`,
@@ -413,6 +418,62 @@ export async function channelRoutes(app: FastifyInstance) {
         preference: parsed.data.preference
       });
       return { ok: true };
+    } catch (e: any) {
+      return reply.code(e.statusCode ?? 500).send({ error: e.message });
+    }
+  });
+
+  // Per-user channel star (fights channel sprawl: lets users surface what
+  // they care about in a dedicated "Starred" section).
+  app.patch('/api/channels/:id/star', async (req, reply) => {
+    const { id } = req.params as any;
+    const Body = z.object({ starred: z.boolean() });
+    const parsed = Body.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input' });
+    try {
+      await setChannelStarred(req.auth!, id, parsed.data.starred);
+      broadcastUser(req.auth!.user.id, 'channel:star', {
+        channel_id: id,
+        starred: parsed.data.starred
+      });
+      return { ok: true };
+    } catch (e: any) {
+      return reply.code(e.statusCode ?? 500).send({ error: e.message });
+    }
+  });
+
+  // Cross-org guest invite. Looks up an existing user by email (across all
+  // workspaces) and adds them to this channel as a guest if their home
+  // workspace differs from the channel's host workspace.
+  app.post('/api/channels/:id/guests', async (req, reply) => {
+    const { id } = req.params as any;
+    const Body = z.object({ email: z.string().email() });
+    const parsed = Body.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input' });
+    try {
+      const guest = await inviteGuestToChannel(req.auth!, id, parsed.data.email, req.ip ?? null);
+      return guest;
+    } catch (e: any) {
+      return reply.code(e.statusCode ?? 500).send({ error: e.message });
+    }
+  });
+
+  // Incident mode — channel-level flag. Any member can declare or resolve;
+  // the action is audited and posts a system message everyone sees.
+  app.patch('/api/channels/:id/incident', async (req, reply) => {
+    const { id } = req.params as any;
+    const Body = z.object({
+      active: z.boolean(),
+      summary: z.string().max(280).nullable().optional()
+    });
+    const parsed = Body.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'invalid_input' });
+    try {
+      const state = await setChannelIncident(
+        req.auth!, id, parsed.data.active, parsed.data.summary ?? null, req.ip ?? null
+      );
+      broadcastChannel(id, 'channel:incident', { channel_id: id, ...state });
+      return state;
     } catch (e: any) {
       return reply.code(e.statusCode ?? 500).send({ error: e.message });
     }

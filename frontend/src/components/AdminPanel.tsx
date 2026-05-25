@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
-import { useStore } from '../lib/store';
-import { Check, X, AlertTriangle, Download, Lock, Users as UsersIcon, UserPlus, ShieldCheck, Power, KeyRound } from 'lucide-react';
+import { useStore, Workspace } from '../lib/store';
+import { Check, X, AlertTriangle, Download, Lock, Users as UsersIcon, UserPlus, ShieldCheck, Power, KeyRound, Image as ImageIcon, Loader2 } from 'lucide-react';
 
-type Tab = 'audit' | 'holds' | 'export' | 'users' | 'dlp' | 'retention' | 'roles' | 'workspace';
+type Tab = 'audit' | 'holds' | 'export' | 'users' | 'dlp' | 'retention' | 'roles' | 'workspace' | 'whitelabel';
 
 export function AdminPanel() {
   const [tab, setTab] = useState<Tab>('audit');
@@ -18,7 +18,8 @@ export function AdminPanel() {
           ['export', 'eDiscovery'],
           ['dlp', 'DLP rules'],
           ['retention', 'Retention'],
-          ['workspace', 'Workspace']
+          ['workspace', 'Workspace'],
+          ['whitelabel', 'Whitelabel']
         ] as const).map(([key, label]) => (
           <button key={key} onClick={() => setTab(key)}
             className={`px-2 py-1 rounded shrink-0 ${tab === key ? 'bg-sj-crimson text-white' : 'text-sj-muted hover:bg-sj-panel2'}`}>
@@ -35,6 +36,7 @@ export function AdminPanel() {
         {tab === 'dlp' && <DlpTab />}
         {tab === 'retention' && <RetentionTab />}
         {tab === 'workspace' && <WorkspaceTab />}
+        {tab === 'whitelabel' && <WhitelabelTab />}
       </div>
     </div>
   );
@@ -1526,5 +1528,169 @@ function BrandColor({ label, value, onChange }: { label: string; value: string; 
           className="flex-1 px-2 py-1 bg-sj-ink border border-sj-border rounded text-xs font-mono" />
       </div>
     </label>
+  );
+}
+
+// ---------- Whitelabel tab --------------------------------------------
+const LOGO_MAX_BYTES    = 250_000; // raw bytes before base64
+const FAVICON_MAX_BYTES =  50_000;
+// Server rejects SVG (external-resource fingerprinting risk on the public
+// login page) so we reject client-side too for a cleaner error message.
+const LOGO_MIME_RE    = /^image\/(png|jpeg|gif|webp)$/;
+const FAVICON_MIME_RE = /^image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon)$/;
+
+function WhitelabelTab() {
+  const [productName, setProductName]     = useState('');
+  const [tagline, setTagline]             = useState('');
+  const [logo, setLogo]                   = useState<string | null>(null);
+  const [favicon, setFavicon]             = useState<string | null>(null);
+  const [supportEmail, setSupportEmail]   = useState('');
+  const [footerText, setFooterText]       = useState('');
+  const [busy, setBusy]                   = useState(false);
+  const [msg, setMsg]                     = useState<string | null>(null);
+
+  useEffect(() => {
+    api<{ workspace: Workspace }>('/api/auth/me').then(r => {
+      const w = r.workspace;
+      setProductName(w.product_name ?? '');
+      setTagline(w.product_tagline ?? '');
+      setLogo(w.logo_data_url ?? null);
+      setFavicon(w.favicon_data_url ?? null);
+      setSupportEmail(w.support_email ?? '');
+      setFooterText(w.footer_text ?? '');
+    }).catch(() => {});
+  }, []);
+
+  async function readAsDataUrl(file: File, maxBytes: number, mime: RegExp, label: string): Promise<string> {
+    if (file.size > maxBytes) {
+      throw new Error(`Image too large (${(file.size / 1024).toFixed(0)}KB). Limit is ${maxBytes / 1024}KB.`);
+    }
+    if (!mime.test(file.type)) throw new Error(label);
+    return await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onerror = () => reject(new Error('Could not read file.'));
+      r.onload = () => resolve(String(r.result));
+      r.readAsDataURL(file);
+    });
+  }
+
+  async function onLogoPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0]; if (!f) return;
+    setMsg(null);
+    try { setLogo(await readAsDataUrl(f, LOGO_MAX_BYTES, LOGO_MIME_RE, 'Logo must be PNG, JPEG, GIF, or WebP.')); }
+    catch (err: any) { setMsg(err.message); }
+    finally { e.target.value = ''; }
+  }
+  async function onFaviconPick(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0]; if (!f) return;
+    setMsg(null);
+    try { setFavicon(await readAsDataUrl(f, FAVICON_MAX_BYTES, FAVICON_MIME_RE, 'Favicon must be PNG, JPEG, GIF, WebP, or ICO.')); }
+    catch (err: any) { setMsg(err.message); }
+    finally { e.target.value = ''; }
+  }
+
+  async function save() {
+    setBusy(true); setMsg(null);
+    try {
+      await api('/api/admin/workspace', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          product_name:     productName.trim() || null,
+          product_tagline:  tagline.trim()     || null,
+          logo_data_url:    logo,
+          favicon_data_url: favicon,
+          support_email:    supportEmail.trim() || null,
+          footer_text:      footerText.trim()   || null
+        })
+      });
+      setMsg('Saved. Login page will pick up the new branding on next load.');
+    } catch (e: any) {
+      const err = e.payload?.error;
+      if (err === 'invalid_input') {
+        const issue = e.payload?.issues?.[0];
+        setMsg(issue?.message ?? 'Invalid input.');
+      } else setMsg(err || e.message);
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="text-[11px] text-sj-dim">
+        Customize what users see on the login page for this company and inside
+        the app header. Logos render at the size you upload — square ~256px or
+        wide ~512×128 works well.
+      </div>
+
+      <AssetPicker
+        label="Logo"
+        hint={`PNG, JPEG, GIF, or WebP. Max ${LOGO_MAX_BYTES / 1024}KB.`}
+        dataUrl={logo}
+        onPick={onLogoPick}
+        onClear={() => setLogo(null)}
+        previewClass="h-12 max-w-[200px] object-contain"
+      />
+
+      <AssetPicker
+        label="Favicon"
+        hint={`PNG, JPEG, WebP, or ICO. Max ${FAVICON_MAX_BYTES / 1024}KB. 32×32 recommended.`}
+        dataUrl={favicon}
+        onPick={onFaviconPick}
+        onClear={() => setFavicon(null)}
+        previewClass="w-8 h-8 object-contain"
+      />
+
+      <Mini label="Product name (shown on login page)"   value={productName}  onChange={setProductName} />
+      <Mini label="Tagline (shown under product name)"   value={tagline}      onChange={setTagline} />
+      <Mini label="Support email"                        value={supportEmail} onChange={setSupportEmail} type="email" />
+      <div>
+        <label className="block text-[10px] font-mono uppercase tracking-wider text-sj-dim mb-1">
+          Footer text
+        </label>
+        <textarea value={footerText} onChange={e => setFooterText(e.target.value)} rows={2}
+          placeholder="© 2026 Acme Corp. Internal use only."
+          className="w-full px-2 py-1 bg-sj-ink border border-sj-border rounded text-sm" />
+      </div>
+
+      {msg && <div className="text-xs text-sj-muted">{msg}</div>}
+      <button onClick={save} disabled={busy}
+        className="w-full py-2 bg-sj-crimson hover:bg-sj-crimson_d disabled:opacity-50 text-white text-sm rounded inline-flex items-center justify-center gap-1.5">
+        {busy ? <><Loader2 size={12} className="animate-spin" /> Saving…</> : 'Save whitelabel settings'}
+      </button>
+    </div>
+  );
+}
+
+function AssetPicker({ label, hint, dataUrl, onPick, onClear, previewClass }: {
+  label: string;
+  hint: string;
+  dataUrl: string | null;
+  onPick: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onClear: () => void;
+  previewClass: string;
+}) {
+  return (
+    <div>
+      <label className="block text-[10px] font-mono uppercase tracking-wider text-sj-dim mb-1">
+        {label}
+      </label>
+      <div className="flex items-center gap-3 px-3 py-2 bg-sj-panel2 border border-sj-border rounded">
+        <div className="shrink-0 bg-sj-ink/50 border border-sj-border rounded p-1 flex items-center justify-center">
+          {dataUrl
+            ? <img src={dataUrl} alt={label} className={previewClass} />
+            : <ImageIcon size={20} className="text-sj-dim" />}
+        </div>
+        <div className="flex-1 text-[11px] text-sj-dim">{hint}</div>
+        <label className="px-2 py-1 text-[11px] bg-sj-panel3 hover:bg-sj-panel border border-sj-border rounded cursor-pointer">
+          {dataUrl ? 'Replace' : 'Upload'}
+          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/x-icon,image/vnd.microsoft.icon" className="hidden" onChange={onPick} />
+        </label>
+        {dataUrl && (
+          <button type="button" onClick={onClear}
+            className="px-2 py-1 text-[11px] text-sj-muted hover:text-red-300 border border-sj-border rounded">
+            Remove
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

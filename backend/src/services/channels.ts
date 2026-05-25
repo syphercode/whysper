@@ -10,11 +10,27 @@ export interface ChannelListItem extends Channel {
   unread_count: number;
   mention_count: number;
   notification_pref: NotificationPref;
+  starred: boolean;
+  incident_active: boolean;
+  incident_started_at: string | null;
+  incident_started_by: string | null;
+  incident_summary: string | null;
+  /** True when the user is in this channel as a cross-workspace guest.
+   *  The sidebar groups these into a dedicated "Shared" section. */
+  is_guest: boolean;
+  /** Host workspace's display name — shown next to the channel for guest
+   *  rows so it's obvious which org the channel lives in. */
+  host_workspace_name: string | null;
 }
 
 export async function listChannels(ctx: AuthContext): Promise<ChannelListItem[]> {
-  // Public channels the user can see + private channels they're a member of.
-  // Also returns unread/mention counts and the user's notify preference.
+  // Returns three kinds of channels:
+  //  1. Public channels in the user's active workspace.
+  //  2. Private channels in the active workspace the user is a member of.
+  //  3. Channels in OTHER workspaces where the user is an explicit member
+  //     (cross-org guest). These are flagged via is_guest=true.
+  // For (3), unread/mention counts still work because they're driven by
+  // the user's last_read cursor and their own mention rows.
   const res = await query<ChannelListItem>(
     `SELECT DISTINCT c.*,
        CASE WHEN c.type = 'direct'
@@ -24,6 +40,12 @@ export async function listChannels(ctx: AuthContext): Promise<ChannelListItem[]>
          ELSE NULL
        END AS peer_user_id,
        COALESCE(cm.notification_pref, 'all') AS notification_pref,
+       COALESCE(cm.starred, FALSE) AS starred,
+       COALESCE(cm.is_guest, FALSE) AS is_guest,
+       CASE WHEN c.workspace_id <> $2
+         THEN w.display_name
+         ELSE NULL
+       END AS host_workspace_name,
        COALESCE((
          SELECT COUNT(*)::int FROM messages m
           WHERE m.channel_id = c.id
@@ -41,9 +63,12 @@ export async function listChannels(ctx: AuthContext): Promise<ChannelListItem[]>
        ), 0) AS mention_count
      FROM channels c
        LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
-       WHERE c.workspace_id = $2
-         AND c.archived = FALSE
-         AND (c.type = 'public' OR cm.user_id IS NOT NULL)
+       LEFT JOIN workspaces w ON w.id = c.workspace_id
+       WHERE c.archived = FALSE
+         AND (
+           (c.workspace_id = $2 AND (c.type = 'public' OR cm.user_id IS NOT NULL))
+           OR (c.workspace_id <> $2 AND cm.user_id IS NOT NULL)
+         )
        ORDER BY c.display_name ASC`,
     [ctx.user.id, ctx.workspace.id]
   );
@@ -116,6 +141,168 @@ export async function setChannelNotifyPref(
        DO UPDATE SET notification_pref = EXCLUDED.notification_pref`,
     [channel_id, ctx.user.id, pref]
   );
+}
+
+export async function setChannelStarred(
+  ctx: AuthContext,
+  channel_id: string,
+  starred: boolean
+): Promise<void> {
+  if (!await canAccessChannel(ctx.user.id, channel_id)) {
+    throw Object.assign(new Error('forbidden'), { statusCode: 403 });
+  }
+  await query(
+    `INSERT INTO channel_members (channel_id, user_id, starred)
+       VALUES ($1, $2, $3)
+     ON CONFLICT (channel_id, user_id)
+       DO UPDATE SET starred = EXCLUDED.starred`,
+    [channel_id, ctx.user.id, starred]
+  );
+}
+
+/**
+ * Invite an existing user from any workspace into this channel as a guest.
+ *
+ * Constraints, enforced in order:
+ *   - The actor must be a host-workspace member of the channel (no guest
+ *     gets to invite further guests; the inviter has to be on the inside).
+ *   - The target user must exist by email (we don't create accounts here;
+ *     that's the invitation flow).
+ *   - We do NOT add the target to the host workspace — guest access is
+ *     channel-scoped only.
+ *
+ * Returns { id, email, display_name, is_guest } so the caller can update
+ * its member list optimistically.
+ */
+export async function inviteGuestToChannel(
+  ctx: AuthContext,
+  channel_id: string,
+  email: string,
+  ip: string | null
+): Promise<{ id: string; email: string; display_name: string; is_guest: boolean }> {
+  // Caller must be a host-workspace member of the channel.
+  const access = await query<{ workspace_id: string }>(
+    `SELECT c.workspace_id
+       FROM channels c
+       JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
+      WHERE c.id = $2 AND cm.is_guest = FALSE`,
+    [ctx.user.id, channel_id]
+  );
+  if (access.rowCount === 0) {
+    throw Object.assign(new Error('forbidden'), { statusCode: 403 });
+  }
+  const hostWorkspaceId = access.rows[0].workspace_id;
+
+  // Resolve the target user across all workspaces by email.
+  const target = await query<{ id: string; email: string; display_name: string; workspace_id: string }>(
+    `SELECT id, email, display_name, workspace_id
+       FROM users WHERE email = $1 AND status = 'active' LIMIT 1`,
+    [email]
+  );
+  if (target.rowCount === 0) {
+    throw Object.assign(new Error('user_not_found'), { statusCode: 404 });
+  }
+  const u = target.rows[0];
+  const isGuest = u.workspace_id !== hostWorkspaceId;
+
+  // Idempotent insert. Re-inviting an existing member is a no-op (but we
+  // still flip is_guest if the value drifted somehow).
+  await query(
+    `INSERT INTO channel_members (channel_id, user_id, is_guest)
+       VALUES ($1, $2, $3)
+     ON CONFLICT (channel_id, user_id)
+       DO UPDATE SET is_guest = EXCLUDED.is_guest`,
+    [channel_id, u.id, isGuest]
+  );
+
+  await audit({
+    workspace_id: ctx.workspace.id,
+    actor_id: ctx.user.id, actor_email: ctx.user.email, ip,
+    action: 'channel.guest_invite',
+    target_type: 'channel', target_id: channel_id,
+    outcome: 'success',
+    details: { invited_user_id: u.id, invited_email: u.email, is_guest: isGuest }
+  });
+
+  return { id: u.id, email: u.email, display_name: u.display_name, is_guest: isGuest };
+}
+
+export interface IncidentState {
+  incident_active: boolean;
+  incident_started_at: string | null;
+  incident_started_by: string | null;
+  incident_summary: string | null;
+}
+
+/**
+ * Flip a channel into (or out of) incident mode. Posts a system message
+ * announcing the change and audits the action. Idempotent — re-activating
+ * an already-active incident only updates the summary.
+ */
+export async function setChannelIncident(
+  ctx: AuthContext,
+  channel_id: string,
+  active: boolean,
+  summary: string | null,
+  ip: string | null
+): Promise<IncidentState> {
+  if (!await canAccessChannel(ctx.user.id, channel_id)) {
+    throw Object.assign(new Error('forbidden'), { statusCode: 403 });
+  }
+  // No bespoke permission yet — channel members can flip the bit. Audit log
+  // captures who/when so abuse is traceable.
+  const result = await tx(async (client) => {
+    let row;
+    if (active) {
+      row = await client.query<IncidentState>(
+        `UPDATE channels
+            SET incident_active = TRUE,
+                incident_started_at = COALESCE(incident_started_at, now()),
+                incident_started_by = COALESCE(incident_started_by, $2),
+                incident_summary = $3,
+                updated_at = now()
+          WHERE id = $1
+        RETURNING incident_active, incident_started_at, incident_started_by, incident_summary`,
+        [channel_id, ctx.user.id, summary]
+      );
+    } else {
+      row = await client.query<IncidentState>(
+        `UPDATE channels
+            SET incident_active = FALSE,
+                incident_started_at = NULL,
+                incident_started_by = NULL,
+                incident_summary = NULL,
+                updated_at = now()
+          WHERE id = $1
+        RETURNING incident_active, incident_started_at, incident_started_by, incident_summary`,
+        [channel_id]
+      );
+    }
+    // System message — gives everyone with this channel open immediate context.
+    const body = active
+      ? `🚨 **Incident declared** by ${ctx.user.display_name}${summary ? ` — ${summary}` : ''}`
+      : `✅ **Incident resolved** by ${ctx.user.display_name}`;
+    await client.query(
+      `INSERT INTO messages (channel_id, user_id, body, body_html, is_system, metadata)
+         VALUES ($1, $2, $3, $4, TRUE, $5)`,
+      [channel_id, ctx.user.id, body, body, { kind: active ? 'incident.start' : 'incident.resolve' }]
+    );
+    return row.rows[0];
+  });
+
+  await audit({
+    workspace_id: ctx.workspace.id,
+    actor_id: ctx.user.id,
+    actor_email: ctx.user.email,
+    ip,
+    action: active ? 'incident.start' : 'incident.resolve',
+    target_type: 'channel',
+    target_id: channel_id,
+    outcome: 'success',
+    details: { summary }
+  });
+
+  return result;
 }
 
 export async function getChannel(ctx: AuthContext, idOrSlug: string): Promise<Channel | null> {
@@ -256,10 +443,23 @@ export async function getChannelAccess(
 }
 
 export async function canAccessChannel(user_id: string, channel_id: string): Promise<boolean> {
+  // A user can access a channel when EITHER they are an explicit member
+  // (host or guest) OR the channel is public AND they belong to the
+  // channel's host workspace. The workspace check matters for cross-org
+  // guests: a user from workspace A should not see workspace B's public
+  // channels just because the type column says 'public'.
   const res = await query(
-    `SELECT 1 FROM channels c
-       LEFT JOIN channel_members cm ON cm.channel_id = c.id AND cm.user_id = $1
-       WHERE c.id = $2 AND (c.type = 'public' OR cm.user_id IS NOT NULL)`,
+    `SELECT 1
+       FROM channels c
+       LEFT JOIN channel_members cm
+              ON cm.channel_id = c.id AND cm.user_id = $1
+       LEFT JOIN user_workspaces uw
+              ON uw.user_id = $1 AND uw.workspace_id = c.workspace_id
+       WHERE c.id = $2
+         AND (
+           cm.user_id IS NOT NULL
+           OR (c.type = 'public' AND uw.user_id IS NOT NULL)
+         )`,
     [user_id, channel_id]
   );
   return res.rowCount > 0;
